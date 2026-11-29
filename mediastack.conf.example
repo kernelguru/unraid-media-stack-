@@ -96,3 +96,6 @@
 
 # InfiniDysk: Arr-Instanzen, Reparatur und Queue-Regeln automatisch setzen (UI dann schreibgeschützt)
 #INFINIDYSK_ARR=true
+
+# Nur Releases mit deutscher Tonspur laden (TRaSH-Profile: Mindestpunktzahl 5000)
+#TRASH_GERMAN_ONLY=true

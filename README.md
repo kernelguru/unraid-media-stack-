@@ -346,6 +346,16 @@ Ein Abgleich von Hand geht mit `docker exec recyclarr recyclarr sync`, das Ergeb
 - **Profil-Sprache in Radarr:** Bei den [German]-Profilen regeln die Custom Formats die Sprache, die Profil-Sprache muss deshalb **„Any“** sein. Die TRaSH-Profile bringen das mit. Für „[German] Any“ kann Recyclarr v8 die Sprache noch nicht setzen, das kommt erst mit v9. Deshalb setzt das Script sie nach jedem Abgleich selbst, und der Watchdog prüft sie alle 5 Minuten. Mit „Original“ würde Radarr deutsche Releases englischer Originalfilme ablehnen.
 - Die Any-Custom-Formats sind im Script hinterlegt (`ANY_CF_RADARR` und `ANY_CF_SONARR`). Benennt TRaSH ein Format um oder entfernt es, meldet Recyclarr das im Sync-Log.
 
+
+### Nur deutsche Releases (`TRASH_GERMAN_ONLY`)
+
+Die deutschen TRaSH-Profile haben die Mindestpunktzahl 0. Ein rein englisches Release (0 Punkte) ist damit erlaubt, als Lückenfüller, bis eine deutsche Fassung erscheint. Ein französisches **MULTi**-Release mit englischer Tonspur rutscht ebenfalls durch, denn *Not German or English* (−35000) greift nur, wenn weder Deutsch noch Englisch erkannt wird.
+
+```bash
+TRASH_GERMAN_ONLY=true        # in mediastack.conf
+```
+Damit setzt das Script bei allen deutschen Profilen in Radarr und Sonarr über Recyclarr `min_format_score: 5000`. German (+10000) und German DL (+11000) kommen durch, Englisch und MULTi ohne Deutsch nicht. Für Filme und Serien ohne deutsche Fassung wartet Radarr bzw. Sonarr dann, statt etwas anderes zu laden.
+
 ## Zusätzliche Volumes (z. B. ein weiterer Ordner für Jellyfin)
 
 Liegt der Ordner unter `/mnt/user/data/media`, sieht Jellyfin ihn schon als `/data/media/...`. Dafür brauchst du kein extra Volume.

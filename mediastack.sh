@@ -23,7 +23,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="2.8.0"
+SCRIPT_VERSION="2.9.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -143,6 +143,11 @@ TRASH_PROFILE=""                     # alt (v1.2–1.8), wird noch ausgewertet
 # Eigenes Profil "[German] Any": jede Qualität, aber nur mit deutscher Tonspur,
 # Upgrades bis 1080p (Custom Formats/Scores wie [German] HD Bluray + WEB)
 TRASH_ANY_GERMAN=true
+# Nur Releases mit deutscher Tonspur (German / German DL): Mindestpunktzahl
+# der TRaSH-Profile auf GERMAN_ONLY_MIN_SCORE. Ohne deutsche Fassung wird
+# gewartet statt Englisch/MULTi zu laden.
+TRASH_GERMAN_ONLY=false
+GERMAN_ONLY_MIN_SCORE=5000
 RECYCLARR_SCHEDULE="@daily"          # automatischer Abgleich (Cron-Syntax)
 SEERR_USE_TRASH_PROFILE=true         # Seerr fordert mit SEERR_PROFILE an
 SEERR_PROFILE="[German] HD Bluray + WEB"
@@ -422,6 +427,8 @@ write_default_conf() {
 #RECYCLARR_ENABLED=$RECYCLARR_ENABLED
 #TRASH_PROFILES=$(conf_arr "${TRASH_PROFILES[@]}")
 #TRASH_ANY_GERMAN=$TRASH_ANY_GERMAN
+#TRASH_GERMAN_ONLY=$TRASH_GERMAN_ONLY      # true = nur Releases mit deutscher Tonspur
+#GERMAN_ONLY_MIN_SCORE=$GERMAN_ONLY_MIN_SCORE
 #RECYCLARR_SCHEDULE="$RECYCLARR_SCHEDULE"
 #SEERR_USE_TRASH_PROFILE=$SEERR_USE_TRASH_PROFILE
 #SEERR_PROFILE="$SEERR_PROFILE"
@@ -2436,7 +2443,8 @@ ANY_MIN_SCORE=5000
 ANY_UNTIL_SCORE=35000                # wie cutoffFormatScore der TRaSH-HD-Profile
 
 # Fingerabdruck der gewünschten Konfiguration (Profile + Any + Version des Aufbaus)
-recyclarr_sig() { printf '%s ' v1 "${TRASH_PROFILES[@]}" "$TRASH_ANY_GERMAN" "$ANY_MIN_SCORE" | md5sum | cut -c1-12; }
+recyclarr_sig() { printf '%s ' v1 "${TRASH_PROFILES[@]}" "$TRASH_ANY_GERMAN" "$ANY_MIN_SCORE" \
+  $([[ $TRASH_GERMAN_ONLY == true ]] && echo "go:$GERMAN_ONLY_MIN_SCORE") | md5sum | cut -c1-12; }
 
 # write_recyclarr_yml APP URL KEY DATEI
 write_recyclarr_yml() {
@@ -2475,6 +2483,10 @@ write_recyclarr_yml() {
       echo "      - trash_id: ${e%%|*}  # ${e#*|}"
       echo "        reset_unmatched_scores:"
       echo "          enabled: true"
+      # nur deutsche Profile: German +10000, German DL +11000, Englisch 0
+      if [[ $TRASH_GERMAN_ONLY == true && ${e#*|} == *German* ]]; then
+        echo "        min_format_score: $GERMAN_ONLY_MIN_SCORE   # TRASH_GERMAN_ONLY"
+      fi
     done
     if [[ $TRASH_ANY_GERMAN == true ]]; then
       cat <<EOF
