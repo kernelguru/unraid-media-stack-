@@ -23,7 +23,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="2.7.2"
+SCRIPT_VERSION="2.8.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2656,17 +2656,30 @@ if [[ -n $JF_KEY ]]; then
   NOTIF_TOP='{"onDownload":true,"onUpgrade":true,"onRename":true,"onMovieDelete":true,"onMovieFileDelete":true,"onSeriesDelete":true,"onEpisodeFileDelete":true}'
   NOTIF_F=$(jq -nc --arg h "$SERVER_IP" --argjson p $P_JELLYFIN --arg k "$JF_KEY" \
             '{host:$h,port:$p,useSsl:false,apiKey:$k,notify:false,updateLibrary:true}')
+  # Emby übergeht neue Ordner bei der Teilaktualisierung nach "Library/Media/Updated"
+  # -> zusätzlich Webhook, der nach Import/Upgrade/Umbenennen einen vollen Scan startet
+  WEBHOOK_NAME="Emby-Scan"
+  WEBHOOK_F=$(jq -nc --arg u "http://$SERVER_IP:$P_JELLYFIN/emby/Library/Refresh?api_key=$JF_KEY" '{url:$u, method:1}')
+  WEBHOOK_TOP='{"onGrab":false,"onDownload":true,"onUpgrade":true,"onRename":true,"onMovieFileDelete":true,"onEpisodeFileDelete":true}'
+  # Radarr/Sonarr geben den Key nur maskiert zurück -> zuletzt verwendeten Key merken
+  _prev=$(cat "$STATE_DIR/.notif_key" 2>/dev/null || true)
   for _a in "$KEY_RADARR|$RA/api/v3" "$KEY_SONARR|$SO/api/v3"; do
     _k=${_a%%|*}; _b=${_a#*|}
-    # Eintrag des anderen Mediaservers entfernen; eigenen bei geändertem Key erneuern
-    for _id in $(arr "$_k" GET "$_b/notification" | jq -r --arg n "$MS_LABEL" --arg key "$JF_KEY" '
-        .[] | select(.implementation == "MediaBrowser")
-        | select((.name == "Jellyfin" or .name == "Emby")
-                 and (.name != $n or ((.fields[]? | select(.name == "apiKey") | .value) != $key))) | .id' 2>/dev/null); do
+    # Einträge des anderen Mediaservers entfernen; eigene bei geändertem Key erneuern
+    for _id in $(arr "$_k" GET "$_b/notification" | jq -r --arg n "$MS_LABEL" --arg ms "$MS_CT" \
+                   --argjson renew "$([[ $_prev == "$JF_KEY" ]] && echo false || echo true)" --arg wh "$WEBHOOK_NAME" '
+        .[] | select(
+              (.implementation == "MediaBrowser" and (.name == "Jellyfin" or .name == "Emby")
+                 and (.name != $n or $renew))
+           or (.implementation == "Webhook" and .name == $wh and ($ms != "emby" or $renew))) | .id' 2>/dev/null); do
       arr "$_k" DELETE "$_b/notification/$_id" >/dev/null || true
     done
     arr_add "$_k" "$_b" notification MediaBrowser "$MS_LABEL" "$NOTIF_F" "$NOTIF_TOP" || true
+    if [[ $MS_CT == emby ]]; then
+      arr_add "$_k" "$_b" notification Webhook "$WEBHOOK_NAME" "$WEBHOOK_F" "$WEBHOOK_TOP" || true
+    fi
   done
+  echo "$JF_KEY" > "$STATE_DIR/.notif_key"; chmod 600 "$STATE_DIR/.notif_key"
 fi
 
 # ------------------------------- 9. Seerr ------------------------------------

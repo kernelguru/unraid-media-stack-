@@ -201,7 +201,9 @@ Bei der **Erstinstallation** fragt das Script, welcher Mediaserver installiert w
 | Hardware-Transcoding | ja, wird automatisch eingerichtet | nur mit **Emby Premiere**. Die GPU wird durchgereicht, einschalten musst du es in Emby |
 | Bibliothek „Adult“ nur für Admins | automatisch | von Hand einrichten |
 
-Eingerichtet werden bei beiden: Admin-Konto, die Bibliotheken *Filme* und *Serien*, API-Key, die Benachrichtigung aus Radarr und Sonarr, Seerr und das Dashboard. Beide nutzen Port 8096. Es läuft immer nur einer.
+Eingerichtet werden bei beiden: Admin-Konto, die Bibliotheken *Filme* und *Serien*, API-Key, die Benachrichtigung aus Radarr und Sonarr, Seerr und das Dashboard.
+
+**Emby:** Nach der Meldung von Radarr bzw. Sonarr frischt Emby die Bibliothek nur teilweise auf und übergeht dabei neue Ordner. Deshalb legt das Script zusätzlich einen Webhook **„Emby-Scan“** an. Er startet nach Import, Upgrade, Umbenennen und Löschen einen vollständigen Bibliotheksscan (`/emby/Library/Refresh`). Beide nutzen Port 8096. Es läuft immer nur einer.
 
 **Wechsel nach der Installation:**
 ```bash
