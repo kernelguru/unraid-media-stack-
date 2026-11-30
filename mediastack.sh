@@ -24,7 +24,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.3.0"
+SCRIPT_VERSION="3.4.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -576,7 +576,7 @@ write_status_json() {
 # Neuanlegen von Agent/Dashboard während eines Updates überleben.
 AGENT_APP="$STATE_DIR/agent-app"; AGENT_STATE="$STATE_DIR/agent"
 write_agent() {
-  mkdir -p "$AGENT_APP" "$AGENT_STATE"; chmod 700 "$AGENT_APP" "$AGENT_STATE"
+  mkdir -p "$AGENT_APP" "$AGENT_STATE" "$STATE_DIR/themes"; chmod 700 "$AGENT_APP" "$AGENT_STATE"
   cat > "$AGENT_APP/agent.py" <<'PYAGENT'
 #!/usr/bin/env python3
 # mediastack-agent: Aktionen fürs Dashboard (nur über das Dashboard-nginx, nur LAN).
@@ -775,7 +775,19 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p == "/api/info":
             lv, rv = local_version(), remote_version()
-            return self.send(200, {"local": lv, "remote": rv, "update": bool(lv and rv and newer(rv, lv)),
+            system = {}
+            for c in ("mediastack-themes", "mediastack-agent"):
+                st, info = docker("GET", f"/containers/{c}/json")
+                if st == 200 and isinstance(info, dict):
+                    system[c] = {"running": info.get("State", {}).get("Running", False),
+                                 "started": info.get("State", {}).get("StartedAt")}
+            try:
+                if "mediastack-themes" in system:
+                    system["mediastack-themes"]["summary"] = json.load(open("/themes/summary.json"))
+            except (OSError, ValueError):
+                pass
+            return self.send(200, {"system": system,
+                                   "local": lv, "remote": rv, "update": bool(lv and rv and newer(rv, lv)),
                                    "job": job_state(), "authed": self.authed(),
                                    "images": {"checked": images["t"] or None, "busy": images["busy"],
                                               "items": images["items"]}})
@@ -829,6 +841,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(*r)
         if p == "/api/restart":
             c = b.get("container")
+            if c == "mediastack-agent":
+                # sich selbst neu starten: erst antworten, dann über die Docker-API
+                threading.Timer(1.0, lambda: docker("POST", "/containers/mediastack-agent/restart?t=5")).start()
+                return self.send(200, {"ok": True, "self": True})
             if c not in CONF["containers"]:
                 return self.send(400, {"error": "unbekannter Container"})
             st, r = docker("POST", f"/containers/{c}/restart?t=30")
@@ -896,6 +912,7 @@ start_agent() {
     --network mediastack -e "AGENT_SIG=$sig" \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v "$AGENT_STATE:/state" -v "$AGENT_APP:/app:ro" -v "$SCRIPT_DIR:/script:ro" \
+    -v "$STATE_DIR/themes:/themes:ro" \
     "$IMG_AGENT" python3 -u /app/agent.py
 }
 
@@ -1027,6 +1044,8 @@ write_dashboard() {
   .ops #ver.upd { color:var(--accent); font-weight:600; }
   button.primary { border-color:var(--accent); color:var(--accent); }
   button:disabled { opacity:.5; cursor:default; }
+  h2.sys { font-size:15px; color:var(--muted); font-weight:600; margin:22px 0 10px; }
+  .card .info { color:var(--muted); font-size:13px; }
   .acts { display:none; justify-content:flex-end; align-items:center; gap:8px; }
   .imgupd { font-size:12px; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:1px 8px; }
   body.agent .acts { display:flex; }
@@ -1071,6 +1090,8 @@ write_dashboard() {
   </dialog>
   <div class="mount"><span class="dot" id="mdot"></span><span id="mtext">rclone-Mount: Status wird geladen …</span></div>
   <div class="grid" id="grid"></div>
+  <h2 class="sys" id="systitle" hidden>System</h2>
+  <div class="grid" id="sysgrid"></div>
   <footer id="foot">Status wird vom Server jede Minute geprüft</footer>
 </main>
 <script>
@@ -1200,14 +1221,51 @@ async function withAuth(fn) {
   return r;
 }
 
-async function restart(a, b) {
-  if (!confirm(`${a.name} neu starten?`)) return;
+async function restart(a, b, label = '↻ Neu starten', ask = `${a.name} neu starten?`) {
+  if (!confirm(ask)) return;
   b.disabled = true; b.textContent = 'Startet neu …';
   try {
     const r = await withAuth(() => api('POST', '/restart', { container: a.ct }));
-    b.textContent = !r ? '↻ Neu starten' : r.ok ? 'Neu gestartet ✓' : 'Fehler: ' + (r.error || r.status);
+    if (r && r.self) { setToken(null); b.textContent = 'Agent startet neu …'; setTimeout(() => location.reload(), 8000); return; }
+    b.textContent = !r ? label : r.ok ? 'Erledigt ✓' : 'Fehler: ' + (r.error || r.status);
   } catch { b.textContent = 'Agent nicht erreichbar'; }
-  setTimeout(() => { b.textContent = '↻ Neu starten'; b.disabled = false; }, 3000);
+  setTimeout(() => { b.textContent = label; b.disabled = false; info(); }, 3000);
+}
+
+// ---- System-Karten (ohne Weboberfläche) ----------------------------------------
+const SYS = {
+  'mediastack-themes': { name: 'Theme-Musik', desc: 'theme.mp3 für Filme und Serien', icon: 'icons/music.svg',
+                         btn: '♪ Jetzt scannen', ask: 'Theme-Scan jetzt starten?' },
+  'mediastack-agent':  { name: 'Dashboard-Agent', desc: 'Aktionen, Versions- und Image-Check', icon: '',
+                         btn: '↻ Neu starten', ask: 'Agent neu starten? Du musst dich danach neu anmelden.' },
+};
+function ago(t) {
+  const m = Math.round((Date.now() / 1000 - t) / 60);
+  return m < 1 ? 'gerade eben' : m < 60 ? `vor ${m} Min` : m < 1440 ? `vor ${Math.round(m / 60)} Std` : `vor ${Math.round(m / 1440)} Tagen`;
+}
+function renderSystem(sys) {
+  const g = $('sysgrid'); g.textContent = '';
+  const names = Object.keys(sys || {}).filter(c => SYS[c]);
+  $('systitle').hidden = !names.length;
+  names.forEach(c => {
+    const d = SYS[c], s = sys[c], el = document.createElement('div');
+    el.className = 'card'; el.dataset.ct = c;
+    el.innerHTML = `<div class="top"><div><div class="name"></div><div class="desc"></div></div>
+      <span class="dot ${s.running ? 'ok' : 'bad'}" title="${s.running ? 'läuft' : 'gestoppt'}"></span></div>
+      <div class="info"></div>`;
+    el.querySelector('.name').textContent = d.name;
+    el.querySelector('.desc').textContent = d.desc;
+    let txt = s.running ? 'läuft' : 'gestoppt';
+    const sm = s.summary;
+    if (sm) txt = `Letzter Lauf ${ago(sm.t)} · ${sm.present + sm.new} Themes · ${sm.none} ohne Theme` +
+                  (sm.error ? ` · ${sm.error} Fehler` : '') + (sm.missing ? ` · ${sm.missing} Ordner fehlen` : '');
+    else if (s.started && s.running) txt = 'läuft seit ' + new Date(s.started).toLocaleString('de-DE');
+    el.querySelector('.info').textContent = txt;
+    const r = document.createElement('div'); r.className = 'acts';
+    const b = document.createElement('button'); b.textContent = d.btn;
+    b.onclick = () => restart({ name: d.name, ct: c }, b, d.btn, d.ask);
+    r.appendChild(b); el.appendChild(r); g.appendChild(el);
+  });
 }
 
 let polling = false;
@@ -1269,6 +1327,7 @@ async function info() {
   const v = $('ver');
   if (r.update) { v.className = 'upd'; v.textContent = `Update verfügbar: ${r.local} → ${r.remote}`; }
   else { v.className = ''; v.textContent = `Script ${r.local || '?'}` + (r.remote ? ' · aktuell' : ' · GitHub nicht erreichbar'); }
+  renderSystem(r.system);
   // Image-Updates
   const im = r.images || {}, upd = (im.items || []).filter(i => i.update);
   document.querySelectorAll('.imgupd').forEach(e => e.remove());
@@ -3037,10 +3096,12 @@ def run_once():
                     items.append(("movie", m.get("title"), m.get("path"), None, m.get("tmdbId")))
         except Exception as e:
             log("Radarr nicht erreichbar:", e)
-    new = 0
+    new, missing, present = 0, 0, 0
     for kind, title, path, tvdb, tmdb in items:
-        if not path or not os.path.isdir(path) or has_theme(path):
-            continue
+        if not path or not os.path.isdir(path):
+            missing += 1; continue
+        if has_theme(path):
+            present += 1; continue
         key = f"{kind}:{tvdb or tmdb}"
         if not due(st.get(key)):
             continue
@@ -3062,7 +3123,12 @@ def run_once():
         if res == "ok":
             new += 1; log(f"♪ {title} ({src})")
         save_state(st)
-    log(f"Lauf fertig: {new} neue Themes, {sum(1 for k, e in st.items() if k != '_v' and e['s'] == 'ok')} insgesamt")
+    vals = [e for k, e in st.items() if k != "_v"]
+    summ = {"t": time.time(), "new": new, "present": present, "missing": missing,
+            "none": sum(1 for e in vals if e["s"] == "none"), "error": sum(1 for e in vals if e["s"] == "error")}
+    tmp = "/state/summary.json.tmp"; json.dump(summ, open(tmp, "w")); os.replace(tmp, "/state/summary.json")
+    log(f"Lauf fertig: {new} neu · {present} vorhanden · {summ['none']} ohne Theme · "
+        f"{summ['error']} Fehler · {missing} Ordner fehlen")
 
 
 def update_ytdlp():
