@@ -52,7 +52,7 @@ Einstellungen: `DASHBOARD_ENABLED=true|false`, `P_DASHBOARD=8090`. Die Dateien l
 
 ### Aktionen im Dashboard
 
-Oben im Dashboard steht die Script-Version. Gibt es auf GitHub eine neuere, siehst du **„Update verfügbar“**. Außerdem prüft der Agent alle 6 Stunden, ob es für die laufenden Container neue Images gibt, nach einem Full-Update sofort. Die Leiste zeigt dann z. B. „2 Image-Updates“, betroffene Karten bekommen ein Abzeichen **Image-Update**. Daneben liegen drei Knöpfe:
+Oben im Dashboard steht die Script-Version. Gibt es auf GitHub eine neuere, siehst du **„Update verfügbar“**. Außerdem prüft der Agent alle 6 Stunden, ob es für die laufenden Container neue Images gibt, nach einem Full-Update sofort. Die Leiste zeigt dann z. B. „2 Image-Updates“, betroffene Karten bekommen ein Abzeichen **Image-Update**. Daneben liegen vier Knöpfe:
 
 | Knopf | entspricht |
 |---|---|
@@ -395,7 +395,7 @@ bash mediastack.sh self-update
    - Zugangsdaten und API-Keys kommen aus `secrets.env`, es wird also nichts erneut abgefragt.
    - Bestehende Einstellungen in den Apps werden nicht überschrieben, fehlende werden ergänzt.
 
-Willst du nur die Images aktualisieren, ohne das Script zu ändern: `bash mediastack.sh update`.
+Willst du nur die Images aktualisieren, ohne das Script zu ändern: `bash mediastack.sh full-update`.
 
 Zurück zur alten Script-Version: `mv mediastack.sh.bak mediastack.sh`
 
