@@ -193,6 +193,21 @@ Das Script trägt in InfiniDysk automatisch ein (`INFINIDYSK_ARR=true`, Standard
 
 Neue Suchen sind auf höchstens 3 innerhalb von 30 Minuten pro Film oder Episode begrenzt. Die Werte setzt das Script per `NZBDAV_CONFIG__…`. In der InfiniDysk-Oberfläche sind sie deshalb schreibgeschützt. Wer sie selbst pflegen will, setzt `INFINIDYSK_ARR=false`.
 
+## Theme-Musik für Filme und Serien
+
+```bash
+THEME_MUSIC=true        # in mediastack.conf, Standard: aus
+#THEME_SERIES=true      # Serien
+#THEME_MOVIES=true      # Filme
+```
+Der Container `mediastack-themes` prüft stündlich alle Serien (Sonarr) und Filme (Radarr). Fehlt eine `theme.mp3`, legt er sie in den Film- bzw. Serienordner. Emby und Jellyfin spielen sie beim Öffnen ab.
+
+- **Serien:** Theme von Plex (`tvthemes.plexapp.com/<TVDB-ID>.mp3`). Hat Plex keins, wird ThemerrDB gefragt.
+- **Filme:** ThemerrDB (LizardByte) liefert einen YouTube-Link, `yt-dlp` lädt den Ton als MP3. Höchstens 40 YouTube-Downloads pro Lauf, `yt-dlp` wird täglich aktualisiert.
+- **Vorhandene Dateien:** Eine vorhandene `theme.mp3` bzw. ein vorhandener `theme-music`-Ordner wird nie überschrieben. Ohne Theme wird 30 Tage später erneut gefragt, nach Fehlern einen Tag später. Der Stand liegt in `appdata/mediastack/themes/state.json`.
+- **Rechtliches:** Plex stellt die TV-Themes nur für die eigene Software bereit, und YouTube-Downloads widersprechen den YouTube-Nutzungsbedingungen. Gedacht ist das nur für den privaten Gebrauch, deshalb ist es standardmäßig aus.
+- **Log:** `docker logs mediastack-themes`
+
 ## Mediaserver: Jellyfin oder Emby
 
 Bei der **Erstinstallation** fragt das Script, welcher Mediaserver installiert werden soll. Standard ist Jellyfin. Fest vorgeben lässt er sich mit `MEDIASERVER=jellyfin|emby` in der `mediastack.conf`.

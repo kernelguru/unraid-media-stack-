@@ -99,3 +99,6 @@
 
 # Nur Releases mit deutscher Tonspur laden (TRaSH-Profile: Mindestpunktzahl 5000)
 #TRASH_GERMAN_ONLY=true
+
+# Theme-Musik für Filme/Serien (Plex TV-Themes, ThemerrDB/YouTube) – nur privater Gebrauch
+#THEME_MUSIC=true

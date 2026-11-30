@@ -24,7 +24,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.1.0"
+SCRIPT_VERSION="3.2.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -58,6 +58,11 @@ MEDIASERVER=""
 # Host-Netzwerk für den Mediaserver: Apps finden ihn im LAN (7359/udp),
 # DLNA (1900/udp) geht, er meldet seine echte LAN-Adresse. Nur mit Port 8096.
 MEDIASERVER_HOST_NET=true
+# Theme-Musik (theme.mp3 im Film-/Serienordner): Serien von Plex (TV-Themes),
+# Filme und fehlende Serien über ThemerrDB (YouTube, yt-dlp). Prüft stündlich.
+THEME_MUSIC=false
+THEME_SERIES=true
+THEME_MOVIES=true
 
 # Hardware-Beschleunigung für den Mediaserver (Jellyfin):
 #   auto  = erkennen (NVIDIA mit Docker-Runtime → nvenc, Intel → qsv, AMD → vaapi)
@@ -231,7 +236,7 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(dashboard mediastack-agent seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
+CONTAINERS=(dashboard mediastack-agent mediastack-themes seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -408,6 +413,8 @@ write_default_conf() {
 # Wechsel am besten mit: bash mediastack.sh mediaserver jellyfin|emby
 #MEDIASERVER="$MEDIASERVER"          # jellyfin | emby
 #MEDIASERVER_HOST_NET=$MEDIASERVER_HOST_NET    # Host-Netzwerk (Auto-Erkennung im LAN, DLNA)
+#THEME_MUSIC=$THEME_MUSIC                  # theme.mp3 für Filme/Serien laden
+#THEME_SERIES=$THEME_SERIES  THEME_MOVIES=$THEME_MOVIES
 #LANG_CODE="$LANG_CODE"
 #COUNTRY_CODE="$COUNTRY_CODE"
 #JELLYFIN_HWACCEL="$JELLYFIN_HWACCEL" # auto | none | qsv | vaapi | nvenc
@@ -2090,7 +2097,8 @@ if (( PULL )); then
       IMG_EMBY)      [[ $MS_CT == emby ]] || continue ;;
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
-      IMG_DASHBOARD|IMG_AGENT|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
+      IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
+      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true ]] || continue ;;
     esac
     docker pull -q "${!v}" >/dev/null && echo "    ${!v}" || warn "Pull fehlgeschlagen: ${!v}"
   done
@@ -2855,6 +2863,198 @@ fi
 rm -f "$JAR"
 
 install_watchdog
+
+# ------------------------------ 9b. Theme-Musik ------------------------------
+THEMES_APP="$STATE_DIR/themes-app"; THEMES_STATE="$STATE_DIR/themes"
+if [[ $THEME_MUSIC == true ]]; then
+  log "Theme-Musik"
+  mkdir -p "$THEMES_APP" "$THEMES_STATE"; chmod 700 "$THEMES_APP"
+  cat > "$THEMES_APP/themes.py" <<'PYTHEMES'
+#!/usr/bin/env python3
+# mediastack-themes: legt theme.mp3 in Film- und Serienordner (Emby/Jellyfin spielen sie ab).
+# Serien: Plex TV-Themes (TVDB-ID), sonst ThemerrDB. Filme: ThemerrDB (YouTube via yt-dlp).
+import json, os, shutil, subprocess, tempfile, time, urllib.error, urllib.request
+
+CONF = json.load(open(os.environ.get("THEMES_CONF", "/app/themes.json")))
+STATE = "/state/state.json"
+UA = "mediastack-themes/1.0"
+RETRY_NONE, RETRY_ERR = 30 * 86400, 86400      # kein Theme: 30 Tage, Fehler: 1 Tag
+MAX_YT_PER_RUN = 40                            # YouTube schonen
+EXISTING = ("theme.mp3", "theme.m4a", "theme.flac", "theme.ogg", "theme-music")
+
+
+def log(*a):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def get(url, key=None, timeout=30):
+    h = {"User-Agent": UA}
+    if key:
+        h["X-Api-Key"] = key
+    return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout)
+
+
+def jget(url, key=None):
+    with get(url, key) as r:
+        return json.load(r)
+
+
+def load_state():
+    try:
+        return json.load(open(STATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    tmp = STATE + ".tmp"
+    json.dump(st, open(tmp, "w"), indent=1)
+    os.replace(tmp, STATE)
+
+
+def due(e):
+    if not e:
+        return True
+    if e["s"] == "ok":
+        return False
+    return time.time() - e["t"] > (RETRY_NONE if e["s"] == "none" else RETRY_ERR)
+
+
+def place(src, dest):
+    part = dest + ".part"
+    shutil.copyfile(src, part)
+    os.chmod(part, 0o644)
+    try:
+        os.chown(part, CONF["puid"], CONF["pgid"])
+    except OSError:
+        pass
+    os.replace(part, dest)
+
+
+def plex_theme(tvdb, dest):
+    for scheme in ("https", "http"):
+        try:
+            with get(f"{scheme}://tvthemes.plexapp.com/{tvdb}.mp3") as r:
+                data = r.read()
+            if len(data) < 10000:            # leere/defekte Antworten
+                return False
+            with tempfile.NamedTemporaryFile(dir="/state", delete=False) as f:
+                f.write(data)
+            place(f.name, dest); os.remove(f.name)
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return False
+        except Exception:
+            continue
+    raise RuntimeError("Plex nicht erreichbar")
+
+
+def themerr_url(kind, tmdb):
+    try:
+        return jget(f"https://app.lizardbyte.dev/ThemerrDB/{kind}/themoviedb/{tmdb}.json").get("youtube_theme_url")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def youtube(url, dest):
+    with tempfile.TemporaryDirectory(dir="/state") as d:
+        cmd = ["yt-dlp", "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best",
+               "-x", "--audio-format", "mp3", "--audio-quality", "192K",
+               "--match-filter", "duration < 900", "-o", f"{d}/theme.%(ext)s", url]
+        rc = subprocess.run(cmd, timeout=900).returncode
+        f = os.path.join(d, "theme.mp3")
+        if rc == 0 and os.path.isfile(f) and os.path.getsize(f) > 10000:
+            place(f, dest)
+            return True
+    return False
+
+
+def has_theme(path):
+    return any(os.path.exists(os.path.join(path, n)) for n in EXISTING)
+
+
+def run_once():
+    st, yt = load_state(), 0
+    items = []
+    if CONF.get("series"):
+        try:
+            for s in jget(CONF["sonarr"] + "/api/v3/series", CONF["sonarr_key"]):
+                items.append(("tv", s.get("title"), s.get("path"), s.get("tvdbId"), s.get("tmdbId")))
+        except Exception as e:
+            log("Sonarr nicht erreichbar:", e)
+    if CONF.get("movies"):
+        try:
+            for m in jget(CONF["radarr"] + "/api/v3/movie", CONF["radarr_key"]):
+                if m.get("hasFile"):
+                    items.append(("movie", m.get("title"), m.get("path"), None, m.get("tmdbId")))
+        except Exception as e:
+            log("Radarr nicht erreichbar:", e)
+    new = 0
+    for kind, title, path, tvdb, tmdb in items:
+        if not path or not os.path.isdir(path) or has_theme(path):
+            continue
+        key = f"{kind}:{tvdb or tmdb}"
+        if not due(st.get(key)):
+            continue
+        dest, res = os.path.join(path, "theme.mp3"), "none"
+        try:
+            if kind == "tv" and tvdb and plex_theme(tvdb, dest):
+                res = "ok"; src = "Plex"
+            else:
+                url = themerr_url("tv_shows" if kind == "tv" else "movies", tmdb) if tmdb else None
+                if url and yt < MAX_YT_PER_RUN:
+                    yt += 1; src = "ThemerrDB"
+                    res = "ok" if youtube(url, dest) else "error"
+                    time.sleep(3)
+                elif url:
+                    continue                    # Limit erreicht – nächster Lauf
+        except Exception as e:
+            res = "error"; log(f"Fehler bei {title}:", e)
+        st[key] = {"s": res, "t": time.time(), "title": title}
+        if res == "ok":
+            new += 1; log(f"♪ {title} ({src})")
+        save_state(st)
+    log(f"Lauf fertig: {new} neue Themes, {sum(1 for e in st.values() if e['s'] == 'ok')} insgesamt")
+
+
+def update_ytdlp():
+    subprocess.run(["pip", "install", "-q", "-U", "--root-user-action=ignore", "yt-dlp[default]"], timeout=600)
+
+
+last_pip = 0
+while True:
+    if time.time() - last_pip > 86400:
+        try:
+            update_ytdlp()
+        except Exception as e:
+            log("yt-dlp-Update fehlgeschlagen:", e)
+        last_pip = time.time()
+    try:
+        run_once()
+    except Exception as e:
+        log("Lauf abgebrochen:", e)
+    time.sleep(CONF.get("interval", 3600))
+PYTHEMES
+  jq -n --arg ra "http://$SERVER_IP:$P_RADARR" --arg rk "$KEY_RADARR" \
+        --arg sa "http://$SERVER_IP:$P_SONARR" --arg sk "$KEY_SONARR" \
+        --argjson pu "$PUID" --argjson pg "$PGID" \
+        --argjson se "$([[ $THEME_SERIES == true ]] && echo true || echo false)" \
+        --argjson mo "$([[ $THEME_MOVIES == true ]] && echo true || echo false)" \
+     '{radarr:$ra, radarr_key:$rk, sonarr:$sa, sonarr_key:$sk, puid:$pu, pgid:$pg,
+       series:$se, movies:$mo, interval:3600}' > "$THEMES_APP/themes.json.tmp" \
+     && chmod 600 "$THEMES_APP/themes.json.tmp" && mv -f "$THEMES_APP/themes.json.tmp" "$THEMES_APP/themes.json"
+  _tsig=$(cat "$THEMES_APP/themes.py" "$THEMES_APP/themes.json" | md5sum | cut -c1-12)
+  run_ct mediastack-themes "" "$ICON/python.png" -- \
+    -e "THEMES_SIG=$_tsig" -e "TZ=$TZ" \
+    -v "$THEMES_APP:/app:ro" -v "$THEMES_STATE:/state" -v "$DATA/media:/data/media" \
+    "$IMG_AGENT" sh -c 'apk add --no-cache -q ffmpeg && (apk add --no-cache -q deno 2>/dev/null || true) && exec python3 -u /app/themes.py'
+  log "  Serien: ${THEME_SERIES} · Filme: ${THEME_MOVIES} · Log: docker logs mediastack-themes"
+elif exists mediastack-themes; then
+  remove_ct mediastack-themes
+fi
 
 # ------------------------------- 10. Dashboard -------------------------------
 if [[ $DASHBOARD_ENABLED == true ]]; then
