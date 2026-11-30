@@ -24,7 +24,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.2.0"
+SCRIPT_VERSION="3.2.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2899,11 +2899,18 @@ def jget(url, key=None):
         return json.load(r)
 
 
+STATE_VER = 2          # v1 fragte eine nicht mehr gültige ThemerrDB-Adresse ab
+
+
 def load_state():
     try:
-        return json.load(open(STATE))
+        st = json.load(open(STATE))
     except (OSError, ValueError):
-        return {}
+        return {"_v": STATE_VER}
+    if st.get("_v") != STATE_VER:   # "kein Theme"-Einträge der alten Version verwerfen
+        st = {k: v for k, v in st.items() if k != "_v" and v.get("s") == "ok"}
+        st["_v"] = STATE_VER
+    return st
 
 
 def save_state(st):
@@ -2950,13 +2957,23 @@ def plex_theme(tvdb, dest):
     raise RuntimeError("Plex nicht erreichbar")
 
 
+THEMERR = ("https://raw.githubusercontent.com/LizardByte/ThemerrDB/database",   # Datenbank-Branch
+           "https://app.lizardbyte.dev/ThemerrDB")
+
+
 def themerr_url(kind, tmdb):
-    try:
-        return jget(f"https://app.lizardbyte.dev/ThemerrDB/{kind}/themoviedb/{tmdb}.json").get("youtube_theme_url")
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
+    last = None
+    for base in THEMERR:
+        try:
+            return jget(f"{base}/{kind}/themoviedb/{tmdb}.json").get("youtube_theme_url")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                last = e
+        except Exception as e:
+            last = e
+    if last:
+        raise last
+    return None
 
 
 def youtube(url, dest):
@@ -3017,7 +3034,7 @@ def run_once():
         if res == "ok":
             new += 1; log(f"♪ {title} ({src})")
         save_state(st)
-    log(f"Lauf fertig: {new} neue Themes, {sum(1 for e in st.values() if e['s'] == 'ok')} insgesamt")
+    log(f"Lauf fertig: {new} neue Themes, {sum(1 for k, e in st.items() if k != '_v' and e['s'] == 'ok')} insgesamt")
 
 
 def update_ytdlp():
