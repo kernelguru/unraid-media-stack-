@@ -24,7 +24,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.4.0"
+SCRIPT_VERSION="3.5.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -168,6 +168,9 @@ SEERR_PROFILE="[German] HD Bluray + WEB"
 # Watchdog: prüft den rclone-Mount alle 5 Minuten und repariert ihn still
 # (Meldungen im Unraid-Syslog unter "mediastack")
 WATCHDOG_ENABLED=true
+# Watchdog prüft auch die Container: gestoppt -> starten, 3x keine Antwort
+# (15 Min.) -> neu starten, max. 3 Neustarts/Stunde. Ausnahmen (Leerzeichen):
+WATCHDOG_IGNORE=""
 TEMPLATES_RAW="https://raw.githubusercontent.com/recyclarr/config-templates/master"
 
 # Zusätzliche Volumes pro Container ("host:container[:optionen]")
@@ -465,6 +468,7 @@ write_default_conf() {
 
 # ---- Watchdog & Dashboard -----------------------------------------------------
 #WATCHDOG_ENABLED=$WATCHDOG_ENABLED
+#WATCHDOG_IGNORE="$WATCHDOG_IGNORE"       # Container, die der Watchdog nie startet/neu startet
 #DASHBOARD_ENABLED=$DASHBOARD_ENABLED  # Seite ohne Login – nur im LAN!
 #DASHBOARD_TRUSTED_PROXY="$DASHBOARD_TRUSTED_PROXY"  # LAN-Proxy für die Knöpfe, z. B. "192.168.1.125"
 #GITHUB_TOKEN=""                     # privates Repo: Fine-grained Token (Contents: Read-only)
@@ -916,6 +920,98 @@ start_agent() {
     "$IMG_AGENT" python3 -u /app/agent.py
 }
 
+# ---- Watchdog: Container und Arr-Health --------------------------------------
+WD_STATE="$STATE_DIR/watchdog.json"
+WD_MAX_RESTARTS=3; WD_FAILS=3; WD_GRACE=300     # Neustarts/Stunde, Fehlversuche, Schonzeit nach Start (s)
+
+wd_action() {  # text – loggen und für das Dashboard merken
+  logger -t mediastack "Watchdog: $1"
+  WD_JSON=$(jq --arg m "$1" '.actions = ([{t: now, msg: $m}] + (.actions // []))[:20]' <<<"$WD_JSON")
+}
+
+wd_restart_allowed() {  # ct – höchstens WD_MAX_RESTARTS pro Stunde
+  local n; n=$(jq --arg c "$1" '[.restarts[$c][]? | select(. > now - 3600)] | length' <<<"$WD_JSON")
+  (( n < WD_MAX_RESTARTS ))
+}
+
+wd_note_restart() {
+  WD_JSON=$(jq --arg c "$1" '.restarts[$c] = ([(.restarts[$c] // [])[] | select(. > now - 3600)] + [now])
+                             | .fails[$c] = 0 | del(.gaveup[$c])' <<<"$WD_JSON")
+}
+
+wd_giveup() {  # ct grund – einmal melden, dann in Ruhe lassen bis es wieder geht
+  if [[ $(jq -r --arg c "$1" '.gaveup[$c] // empty' <<<"$WD_JSON") == "" ]]; then
+    wd_action "$1: $2 – $WD_MAX_RESTARTS Neustarts in einer Stunde, gebe auf"
+    WD_JSON=$(jq --arg c "$1" '.gaveup[$c] = now' <<<"$WD_JSON")
+  fi
+}
+
+watchdog_apps() {
+  local c st running started age url name port path host code health e key ver
+  WD_JSON=$(cat "$WD_STATE" 2>/dev/null); jq -e . >/dev/null 2>&1 <<<"$WD_JSON" || WD_JSON='{}'
+  # Health-Adressen aus den Dashboard-Checks: Container -> URL
+  declare -A HURL=()
+  while IFS='|' read -r name port path host; do
+    case $name in
+      Seerr) c=seerr ;; Radarr) c=radarr ;; Sonarr) c=sonarr ;; Prowlarr) c=prowlarr ;;
+      InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; "$MS_LABEL") c=$MS_CT ;; *) continue ;;
+    esac
+    HURL[$c]="http://${host:-127.0.0.1}:$port$path"
+  done < <(dash_checks)
+
+  for c in "${CONTAINERS[@]}"; do
+    [[ $c == rclone-nzbdav ]] && continue                      # Mount macht der Doctor
+    [[ " $WATCHDOG_IGNORE " == *" $c "* ]] && continue
+    exists "$c" || continue
+    # nur vom Script angelegte Container
+    [[ $(docker inspect -f '{{index .Config.Labels "mediastack.hash"}}' "$c" 2>/dev/null) =~ ^[0-9a-f]{12}$ ]] || continue
+    read -r running st started < <(docker inspect -f '{{.State.Running}} {{.State.Status}} {{.State.StartedAt}}' "$c" 2>/dev/null)
+    if [[ $running != true ]]; then
+      [[ $st == paused ]] && continue
+      if wd_restart_allowed "$c"; then
+        docker start "$c" >/dev/null 2>&1 && wd_action "$c war gestoppt ($st) – gestartet" || wd_action "$c: Start fehlgeschlagen"
+        wd_note_restart "$c"
+      else wd_giveup "$c" "startet nicht"; fi
+      continue
+    fi
+    url=${HURL[$c]:-}; [[ -n $url ]] || { WD_JSON=$(jq --arg c "$c" 'del(.gaveup[$c])' <<<"$WD_JSON"); continue; }
+    age=$(( $(date +%s) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
+    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url" 2>/dev/null || true)
+    if [[ $code =~ ^[23] || $code == 401 ]]; then
+      WD_JSON=$(jq --arg c "$c" '.fails[$c] = 0 | del(.gaveup[$c])' <<<"$WD_JSON"); continue
+    fi
+    (( age < WD_GRACE )) && continue                            # startet gerade noch
+    WD_JSON=$(jq --arg c "$c" '.fails[$c] = ((.fails[$c] // 0) + 1)' <<<"$WD_JSON")
+    if (( $(jq --arg c "$c" '.fails[$c]' <<<"$WD_JSON") >= WD_FAILS )); then
+      if wd_restart_allowed "$c"; then
+        docker restart -t 30 "$c" >/dev/null 2>&1
+        wd_action "$c antwortet seit $WD_FAILS Prüfungen nicht (HTTP ${code:-–}) – neu gestartet"
+        wd_note_restart "$c"
+      else wd_giveup "$c" "antwortet nicht"; fi
+    fi
+  done
+
+  # Health-Meldungen von Radarr/Sonarr/Prowlarr(/Whisparr)
+  WD_JSON=$(jq '.health = {}' <<<"$WD_JSON")
+  for e in "radarr|$P_RADARR|v3" "sonarr|$P_SONARR|v3" "prowlarr|$P_PROWLARR|v1" "whisparr|$P_WHISPARR|v3"; do
+    IFS='|' read -r c port ver <<<"$e"
+    exists "$c" || continue
+    key=$(grep -oP '(?<=<ApiKey>)[^<]+' "$APPDATA/$c/config.xml" 2>/dev/null) || continue
+    health=$(curl -s -m 10 -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/$ver/health" 2>/dev/null) || continue
+    jq -e 'type == "array"' >/dev/null 2>&1 <<<"$health" || continue
+    WD_JSON=$(jq --arg c "$c" --argjson h "$health" \
+      '.health[$c] = [$h[] | {type, source, message}]' <<<"$WD_JSON")
+  done
+  WD_JSON=$(jq '.t = now' <<<"$WD_JSON")
+  printf '%s\n' "$WD_JSON" > "$WD_STATE.tmp" && mv -f "$WD_STATE.tmp" "$WD_STATE"
+  # öffentliche Kopie fürs Dashboard (ohne Neustart-Zähler)
+  if [[ -d ${DASH_DIR:-/nonexistent} ]]; then
+    jq '{t, actions: (.actions // [])[:10], health: (.health // {}), gaveup: ((.gaveup // {}) | keys)}' <<<"$WD_JSON" \
+      > "$DASH_DIR/watchdog.json.tmp" && chmod 644 "$DASH_DIR/watchdog.json.tmp" \
+      && mv -f "$DASH_DIR/watchdog.json.tmp" "$DASH_DIR/watchdog.json"
+  fi
+}
+
 # Minütlicher Status-Job: Unraid per Cron (dynamix-Ordner), sonst systemd-Timer
 DASH_CRON=/boot/config/plugins/dynamix/mediastack-dashboard.cron
 DASH_SERVICE=/etc/systemd/system/mediastack-dashboard.service
@@ -1046,6 +1142,8 @@ write_dashboard() {
   button:disabled { opacity:.5; cursor:default; }
   h2.sys { font-size:15px; color:var(--muted); font-weight:600; margin:22px 0 10px; }
   .card .info { color:var(--muted); font-size:13px; }
+  .card ul { margin:0; padding-left:18px; font-size:13px; }
+  .card li.error { color:var(--bad); } .card li.warning { color:var(--accent); }
   .acts { display:none; justify-content:flex-end; align-items:center; gap:8px; }
   .imgupd { font-size:12px; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:1px 8px; }
   body.agent .acts { display:flex; }
@@ -1091,7 +1189,7 @@ write_dashboard() {
   <div class="mount"><span class="dot" id="mdot"></span><span id="mtext">rclone-Mount: Status wird geladen …</span></div>
   <div class="grid" id="grid"></div>
   <h2 class="sys" id="systitle" hidden>System</h2>
-  <div class="grid" id="sysgrid"></div>
+  <div class="grid" id="sysgrid"><div class="card" id="wdcard" hidden></div></div>
   <footer id="foot">Status wird vom Server jede Minute geprüft</footer>
 </main>
 <script>
@@ -1244,9 +1342,10 @@ function ago(t) {
   return m < 1 ? 'gerade eben' : m < 60 ? `vor ${m} Min` : m < 1440 ? `vor ${Math.round(m / 60)} Std` : `vor ${Math.round(m / 1440)} Tagen`;
 }
 function renderSystem(sys) {
-  const g = $('sysgrid'); g.textContent = '';
+  const g = $('sysgrid');
+  g.querySelectorAll('.card:not(#wdcard)').forEach(e => e.remove());
   const names = Object.keys(sys || {}).filter(c => SYS[c]);
-  $('systitle').hidden = !names.length;
+  if (names.length) $('systitle').hidden = false;
   names.forEach(c => {
     const d = SYS[c], s = sys[c], el = document.createElement('div');
     el.className = 'card'; el.dataset.ct = c;
@@ -1347,6 +1446,32 @@ async function info() {
   else if (j.running) { busy(true); v.textContent += ` · ${NAMES[j.action] || j.action} läuft`; }
 }
 
+
+// ---- Watchdog-Karte (watchdog.json, alle 5 Min. vom Watchdog geschrieben) ------
+async function renderWatchdog() {
+  let w;
+  try { w = await (await fetch('watchdog.json', { cache: 'no-store' })).json(); } catch { return; }
+  const el = $('wdcard'); el.hidden = false; $('systitle').hidden = false;
+  const stale = Date.now() / 1000 - w.t > 900;
+  const issues = Object.entries(w.health || {}).flatMap(([app, hs]) => hs.map(h => ({ app, ...h })));
+  el.innerHTML = `<div class="top"><div><div class="name">Watchdog</div><div class="desc">Mount, Container und Arr-Health alle 5 Min.</div></div>
+    <span class="dot ${stale ? '' : (issues.some(i => i.type === 'error') || (w.gaveup || []).length ? 'bad' : 'ok')}"></span></div>
+    <div class="info"></div><ul class="hl"></ul><div class="info acts-log"></div>`;
+  el.querySelector('.info').textContent = (stale ? 'Letzte Prüfung ' : 'Geprüft ') + ago(w.t) +
+    ((w.gaveup || []).length ? ` · aufgegeben: ${w.gaveup.join(', ')}` : '');
+  const ul = el.querySelector('.hl');
+  if (!issues.length) { const li = document.createElement('li'); li.textContent = 'Keine Health-Meldungen'; ul.appendChild(li); }
+  issues.slice(0, 8).forEach(i => {
+    const li = document.createElement('li'); li.className = i.type;
+    li.textContent = `${i.app[0].toUpperCase() + i.app.slice(1)}: ${i.message}`; ul.appendChild(li);
+  });
+  const acts = (w.actions || []).slice(0, 5);
+  el.querySelector('.acts-log').textContent = acts.length
+    ? 'Zuletzt: ' + acts.map(a => `${new Date(a.t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} ${a.msg}`).join(' · ')
+    : 'Keine Eingriffe';
+}
+renderWatchdog();
+setInterval(renderWatchdog, 60000);
 document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => run(b.dataset.act));
 $('cclose').onclick = () => { $('console').hidden = true; };
 $('showlog').onclick = async () => { if (await withAuth(() => api('GET', '/log?offset=0'))) { const r = await api('GET', '/info'); follow((r.job || {}).action); } };
@@ -2058,6 +2183,7 @@ case "$CMD" in
     flock -n 9 || exit 0                           # läuft schon
     DOC_AUTO=1; DOC_QUIET=1
     run_doctor; rc=$?; write_mount_status "$rc" "$LAST_BAD"
+    if [[ -z $(find "$STATE_DIR/update.running" -mmin -120 2>/dev/null) ]]; then detect_ip; watchdog_apps; fi
     [[ $RECYCLARR_ENABLED == true && $TRASH_ANY_GERMAN == true ]] && radarr_fix_profile_language quiet
     [[ $WHISPARR_ENABLED == true && $MS_CT == jellyfin ]] && jf_restrict_adult "${JF_KEY:-}"
     exit $rc ;;
@@ -2174,6 +2300,9 @@ mkdir -p "$STATE_DIR"; echo "$MEDIASERVER" > "$MS_STATE"
 set_mediaserver_vars
 log "Mediaserver: $MS_LABEL"
 write_default_conf
+# Während install/update keine Watchdog-Eingriffe (Container werden gerade neu angelegt)
+mkdir -p "$STATE_DIR"; touch "$STATE_DIR/update.running"
+trap 'rm -f "$STATE_DIR/update.running"' EXIT
 
 if (( PULL )); then
   log "Hole aktuelle Images"

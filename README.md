@@ -329,6 +329,23 @@ grep mediastack /var/log/syslog
 
 Was beim Booten passiert ist: `grep mediastack /var/log/syslog`. `doctor` prüft am Ende auch, ob Hooks, go-Eintrag und Cron vollständig sind, und richtet sie bei Bedarf neu ein.
 
+
+### Watchdog: Container und Arr-Health
+
+Neben dem Mount prüft der Watchdog alle 5 Minuten:
+
+- **Container des Stacks** (alle vom Script angelegten, außer `rclone-nzbdav`, um den sich der Doctor kümmert): Ist einer gestoppt oder abgestürzt, wird er **gestartet**.
+- **Erreichbarkeit** der Apps über dieselben Adressen wie die Statuspunkte im Dashboard: Antwortet eine App **3 Prüfungen in Folge** nicht (15 Minuten), wird sie **neu gestartet**. In den ersten 5 Minuten nach einem Start zählt das noch nicht als Fehler.
+- **Bremse:** höchstens 3 Starts bzw. Neustarts pro Container und Stunde. Danach gibt der Watchdog auf und meldet das, bis der Container wieder läuft.
+- **Health-Meldungen** von Radarr, Sonarr, Prowlarr (und Whisparr), z. B. ausgefallene Indexer oder ein nicht erreichbarer Download-Client. Die werden nur angezeigt, nicht repariert.
+- **Während `install`/`update`** greift er nicht ein.
+
+Ausnahmen, z. B. für Container, die du absichtlich gestoppt lässt:
+```bash
+WATCHDOG_IGNORE="seerr whisparr"     # mediastack.conf
+```
+Ganz anhalten: `bash mediastack.sh watchdog pause` (bzw. `resume`). Eingriffe stehen im Syslog (`logger -t mediastack`) und auf der Dashboard-Karte **Watchdog** (letzte Prüfung, Health-Meldungen, letzte Eingriffe).
+
 ## TRaSH-Guides (deutsche Profile)
 
 [Recyclarr](https://recyclarr.dev) überträgt Qualitätsprofile und Custom Formats aus den [TRaSH-Guides](https://trash-guides.info) nach Radarr und Sonarr und gleicht sie täglich ab (`RECYCLARR_SCHEDULE`).
