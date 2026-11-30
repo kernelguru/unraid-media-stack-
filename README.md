@@ -429,6 +429,24 @@ bash mediastack.sh recreate rclone-nzbdav prowlarr radarr sonarr jellyfin seerr
 
 `infinidysk` nur hinzufügen, wenn das Script ihn auch angelegt hat. Die Daten bleiben in jedem Fall erhalten.
 
+
+### Privates Repo (`GITHUB_TOKEN`)
+
+Ist das Repo privat, brauchen `self-update` und der Versionscheck im Dashboard einen Token:
+
+1. In GitHub unter *Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token*:
+   - **Repository access:** *Only select repositories* und dieses Repo auswählen
+   - **Permissions:** *Contents: Read-only*
+2. In die `mediastack.conf` eintragen (Rechte 600, nur root kann sie lesen):
+   ```bash
+   GITHUB_TOKEN="github_pat_…"
+   ```
+3. `bash mediastack.sh self-update`
+
+Mit Token lädt das Script über die GitHub-API (`api.github.com/repos/…/contents/…`). Der Token geht über stdin an `curl` und taucht deshalb nicht in der Prozessliste auf.
+
+**Mitbenutzer:** im Repo unter *Settings → Collaborators → Add people* einladen. Er klont einmal mit seinem Zugang (`git clone https://github.com/<owner>/<repo>.git`, als Passwort den Token) und trägt dann seinen eigenen Token in seine `mediastack.conf` ein.
+
 ## Wichtige Hinweise
 
 - **Image von InfiniDysk:** Standard ist `ghcr.io/infinidysk/infinidysk:latest`. Bitte prüfen und bei Bedarf über `IMG_INFINIDYSK` anpassen.

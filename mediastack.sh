@@ -24,10 +24,14 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.2.1"
+SCRIPT_VERSION="3.3.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
+# Privates GitHub-Repo: Fine-grained Token (nur dieses Repo, "Contents: Read-only")
+# für self-update und den Versionscheck im Dashboard. Leer = öffentliches Repo.
+GITHUB_TOKEN=""
+
 # Plattform: auto (erkennt Unraid bzw. Debian/Ubuntu) | unraid | debian
 PLATFORM="auto"
 
@@ -254,6 +258,20 @@ genkey() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
 exists() { docker container inspect "$1" >/dev/null 2>&1; }
 
+# Datei aus dem Repo laden; mit GITHUB_TOKEN über die GitHub-API (private Repos).
+# Der Token geht per stdin an curl, damit er nicht in der Prozessliste steht.
+gh_fetch() {  # datei ziel
+  if [[ -n ${GITHUB_TOKEN:-} ]]; then
+    [[ $REPO_RAW =~ ^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/(.+)$ ]] \
+      || die "REPO_RAW hat nicht die Form https://raw.githubusercontent.com/<owner>/<repo>/<branch>"
+    printf 'Authorization: Bearer %s\nAccept: application/vnd.github.raw\nX-GitHub-Api-Version: 2022-11-28\n' \
+        "$GITHUB_TOKEN" | curl -fsSL -H @- -o "$2" \
+      "https://api.github.com/repos/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/contents/$1?ref=${BASH_REMATCH[3]}"
+  else
+    curl -fsSL "$REPO_RAW/$1" -o "$2"
+  fi
+}
+
 port_busy() { (echo >/dev/tcp/127.0.0.1/"$1") >/dev/null 2>&1; }
 
 wait_http() {  # url [sekunden] – wartet auf 2xx/3xx/401 (z. B. nicht auf 503 "startet noch")
@@ -449,6 +467,7 @@ write_default_conf() {
 #WATCHDOG_ENABLED=$WATCHDOG_ENABLED
 #DASHBOARD_ENABLED=$DASHBOARD_ENABLED  # Seite ohne Login – nur im LAN!
 #DASHBOARD_TRUSTED_PROXY="$DASHBOARD_TRUSTED_PROXY"  # LAN-Proxy für die Knöpfe, z. B. "192.168.1.125"
+#GITHUB_TOKEN=""                     # privates Repo: Fine-grained Token (Contents: Read-only)
 
 # ---- Ports --------------------------------------------------------------------
 #P_INFINIDYSK=$P_INFINIDYSK
@@ -610,7 +629,16 @@ def local_version():
 def remote_version():
     if time.time() - remote["t"] > 1800:
         try:
-            txt = urllib.request.urlopen(CONF["repo_raw"] + "/mediastack.sh", timeout=10).read(4096).decode()
+            tok = CONF.get("github_token")
+            if tok:
+                m = re.match(r"https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/(.+)$", CONF["repo_raw"])
+                req = urllib.request.Request(
+                    f"https://api.github.com/repos/{m[1]}/{m[2]}/contents/mediastack.sh?ref={m[3]}",
+                    headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github.raw",
+                             "X-GitHub-Api-Version": "2022-11-28"})
+            else:
+                req = CONF["repo_raw"] + "/mediastack.sh"
+            txt = urllib.request.urlopen(req, timeout=10).read(4096).decode()
             m = re.search(r'^SCRIPT_VERSION="([^"]+)"', txt, re.M)
             remote["v"] = m.group(1) if m else None
         except Exception:
@@ -814,9 +842,9 @@ PYAGENT
   local cts=() c
   for c in "${CONTAINERS[@]}"; do [[ $c == mediastack-agent ]] || cts+=("$c"); done
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg st "$AGENT_STATE" --arg self "$SELF" \
-        --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" \
+        --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" --arg ght "${GITHUB_TOKEN:-}" \
         --args '{user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # nginx: statische Seite + /api/ an den Agent – nur private Adressen.
@@ -1994,7 +2022,7 @@ case "$CMD" in
   self-update)
     log "Lade neue Version von GitHub"
     new="$SELF.new"
-    curl -fsSL "$REPO_RAW/mediastack.sh" -o "$new" || { rm -f "$new"; die "Download fehlgeschlagen"; }
+    gh_fetch mediastack.sh "$new" || { rm -f "$new"; die "Download fehlgeschlagen${GITHUB_TOKEN:+ (Token gültig und für dieses Repo freigegeben?)}"; }
     bash -n "$new" || { rm -f "$new"; die "Heruntergeladenes Script ist fehlerhaft – nichts geändert."; }
     new_ver=$(sed -n 's/^SCRIPT_VERSION="\(.*\)"/\1/p' "$new")
     cp -p "$SELF" "$SELF.bak"

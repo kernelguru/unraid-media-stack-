@@ -102,3 +102,6 @@
 
 # Theme-Musik für Filme/Serien (Plex TV-Themes, ThemerrDB/YouTube) – nur privater Gebrauch
 #THEME_MUSIC=true
+
+# Privates GitHub-Repo: Fine-grained Token (nur dieses Repo, Contents: Read-only)
+#GITHUB_TOKEN="github_pat_..."
