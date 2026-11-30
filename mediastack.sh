@@ -8,7 +8,8 @@
 #
 #  Aufruf (als root bzw. mit sudo, Unraid-Terminal oder SSH):
 #    bash mediastack.sh                 -> installieren + konfigurieren (idempotent)
-#    bash mediastack.sh update          -> Images aktualisieren + geänderte Konfig übernehmen
+#    bash mediastack.sh update          -> geänderte Konfig/Script übernehmen (ohne Image-Download)
+#    bash mediastack.sh full-update     -> zusätzlich alle genutzten Images neu laden
 #    bash mediastack.sh self-update     -> Script von GitHub holen, danach "update"
 #    bash mediastack.sh recreate NAME.. -> einzelne Container neu anlegen
 #    bash mediastack.sh status          -> Container-Status anzeigen
@@ -23,7 +24,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="2.9.1"
+SCRIPT_VERSION="3.0.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -551,13 +552,16 @@ write_agent() {
 # mediastack-agent: Aktionen fürs Dashboard (nur über das Dashboard-nginx, nur LAN).
 # Startet Script-Läufe in einem eigenen Job-Container (überlebt das Neuanlegen
 # von Agent/Dashboard) und startet Container über die Docker-API neu.
-import hmac, http.client, json, os, re, secrets, shlex, socket, threading, time, urllib.request
+import hmac, http.client, json, os, re, secrets, shlex, socket, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = json.load(open(os.environ.get("AGENT_CONF", "/app/agent.json")))
 STATE = "/state"                      # = CONF["state"] auf dem Host
 JOB = "mediastack-job"
-ACTIONS = {"self-update": ["self-update"], "update": ["update"], "doctor": ["doctor", "--yes"]}
+ACTIONS = {"self-update": ["self-update"], "update": ["update"], "full-update": ["full-update"],
+           "doctor": ["doctor", "--yes"]}
+IMG_TTL = 6 * 3600
+images = {"t": 0, "items": [], "busy": False}
 TTL = 8 * 3600
 sessions, lock, fails = {}, threading.Lock(), {"n": 0}
 remote = {"t": 0, "v": None}
@@ -609,6 +613,37 @@ def newer(a, b):
         return tuple(map(int, a.split("."))) > tuple(map(int, b.split(".")))
     except Exception:
         return False
+
+
+def check_images():
+    """Vergleicht je Container den lokalen Image-Digest mit der Registry (über den Docker-Daemon)."""
+    items = []
+    for c in CONF["containers"] + ["mediastack-agent"]:
+        st, info = docker("GET", f"/containers/{c}/json")
+        if st != 200 or not isinstance(info, dict):
+            continue
+        ref, iid = info["Config"]["Image"], info["Image"]
+        st, img = docker("GET", f"/images/{iid}/json")
+        local = {d.split("@", 1)[1] for d in (img or {}).get("RepoDigests", []) if "@" in d} if st == 200 else set()
+        st, dist = docker("GET", "/distribution/" + urllib.parse.quote(ref, safe="/:@") + "/json")
+        if st != 200 or not isinstance(dist, dict):
+            items.append({"container": c, "image": ref, "update": None}); continue
+        remote = dist.get("Descriptor", {}).get("digest")
+        items.append({"container": c, "image": ref, "update": bool(remote and local and remote not in local)})
+    images.update(t=time.time(), items=items)
+
+
+def image_loop():
+    while True:
+        try:
+            if not images["busy"] and time.time() - images["t"] > IMG_TTL and not job_state()["running"]:
+                images["busy"] = True
+                check_images()
+        except Exception:
+            pass
+        finally:
+            images["busy"] = False
+        time.sleep(60)
 
 
 def job_state():
@@ -702,7 +737,9 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/info":
             lv, rv = local_version(), remote_version()
             return self.send(200, {"local": lv, "remote": rv, "update": bool(lv and rv and newer(rv, lv)),
-                                   "job": job_state(), "authed": self.authed()})
+                                   "job": job_state(), "authed": self.authed(),
+                                   "images": {"checked": images["t"] or None, "busy": images["busy"],
+                                              "items": images["items"]}})
         if p == "/api/log":
             if not self.authed():
                 return self.send(401, {"error": "Anmeldung erforderlich"})
@@ -747,7 +784,10 @@ class H(BaseHTTPRequestHandler):
             a = b.get("action")
             if a not in ACTIONS:
                 return self.send(400, {"error": "unbekannte Aktion"})
-            return self.send(*start_job(a))
+            r = start_job(a)
+            if a in ("full-update", "self-update") and r[0] == 200:
+                images["t"] = 0          # nach dem Lauf neu prüfen
+            return self.send(*r)
         if p == "/api/restart":
             c = b.get("container")
             if c not in CONF["containers"]:
@@ -757,6 +797,7 @@ class H(BaseHTTPRequestHandler):
         self.send(404, {"error": "unbekannt"})
 
 
+threading.Thread(target=image_loop, daemon=True).start()
 ThreadingHTTPServer(("0.0.0.0", 8091), H).serve_forever()
 PYAGENT
   local cts=() c
@@ -947,7 +988,8 @@ write_dashboard() {
   .ops #ver.upd { color:var(--accent); font-weight:600; }
   button.primary { border-color:var(--accent); color:var(--accent); }
   button:disabled { opacity:.5; cursor:default; }
-  .acts { display:none; justify-content:flex-end; }
+  .acts { display:none; justify-content:flex-end; align-items:center; gap:8px; }
+  .imgupd { font-size:12px; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:1px 8px; }
   body.agent .acts { display:flex; }
   .console { background:#0b0d11; color:#d1d5db; border:1px solid var(--line); border-radius:12px; margin-bottom:16px; overflow:hidden; }
   .chead { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #262a33; font-size:14px; }
@@ -969,7 +1011,8 @@ write_dashboard() {
   <div class="ops" id="ops" hidden>
     <span id="ver">Script-Version wird geprüft …</span>
     <button data-act="self-update" title="Script von GitHub holen, danach Update">Self-Update</button>
-    <button data-act="update" title="Images holen, geänderte Container neu anlegen">Update</button>
+    <button data-act="update" title="Geänderte Einstellungen übernehmen (ohne Image-Download)">Update</button>
+    <button data-act="full-update" title="Alle Images neu laden, Container mit neuem Image neu anlegen">Full-Update</button>
     <button data-act="doctor" title="rclone-Mount prüfen und automatisch reparieren">Doctor</button>
     <button id="showlog" hidden>Ausgabe</button>
     <button id="logout" hidden>Abmelden</button>
@@ -1012,6 +1055,7 @@ function card(a, i) {
   el.querySelector('.desc').textContent = a.desc;
   const link = el.querySelector('a.open'); link.href = a.url; link.textContent = a.url;
   if (a.ct) {
+    el.dataset.ct = a.ct;
     const r = document.createElement('div'); r.className = 'acts';
     const b = document.createElement('button'); b.textContent = '↻ Neu starten';
     b.onclick = () => restart(a, b);
@@ -1074,7 +1118,7 @@ let token = null;
 try { token = sessionStorage.getItem('mstok'); } catch {}
 const $ = id => document.getElementById(id);
 const strip = t => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
-const NAMES = { 'self-update': 'Self-Update', update: 'Update', doctor: 'Doctor' };
+const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor' };
 
 function setToken(t) {
   token = t;
@@ -1166,7 +1210,8 @@ async function follow(action) {
 
 async function run(action) {
   const warn = { 'self-update': 'Script von GitHub holen und danach ein Update ausführen?',
-                 update: 'Update ausführen? Geänderte Container werden neu angelegt.',
+                 update: 'Update ausführen? Geänderte Einstellungen werden übernommen (ohne Image-Download).',
+                 'full-update': 'Full-Update ausführen? Alle Images werden neu geladen, Container mit neuem Image neu angelegt.',
                  doctor: 'Doctor ausführen? Gefundene Mount-Probleme werden automatisch repariert.' };
   if (!confirm(warn[action])) return;
   try {
@@ -1185,6 +1230,19 @@ async function info() {
   const v = $('ver');
   if (r.update) { v.className = 'upd'; v.textContent = `Update verfügbar: ${r.local} → ${r.remote}`; }
   else { v.className = ''; v.textContent = `Script ${r.local || '?'}` + (r.remote ? ' · aktuell' : ' · GitHub nicht erreichbar'); }
+  // Image-Updates
+  const im = r.images || {}, upd = (im.items || []).filter(i => i.update);
+  document.querySelectorAll('.imgupd').forEach(e => e.remove());
+  if (im.checked) {
+    v.textContent += upd.length ? ` · ${upd.length} Image-Update${upd.length > 1 ? 's' : ''}` : ' · Images aktuell';
+    if (upd.length) v.className = 'upd';
+    v.title = 'Images geprüft: ' + new Date(im.checked * 1000).toLocaleString('de-DE') +
+              (upd.length ? '\nNeu: ' + upd.map(i => i.container).join(', ') : '');
+    upd.forEach(i => {
+      const card = document.querySelector(`.card[data-ct="${i.container}"] .acts`);
+      if (card) { const s = document.createElement('span'); s.className = 'imgupd'; s.textContent = 'Image-Update'; card.prepend(s); }
+    });
+  } else if (im.busy) v.textContent += ' · Images werden geprüft …';
   const j = r.job || {};
   $('showlog').hidden = !(j.action);
   if (j.running && !polling && token) follow(j.action);
@@ -1933,7 +1991,8 @@ case "$CMD" in
     log "Script $SCRIPT_VERSION → ${new_ver:-?} (Backup: $SELF_NAME.bak)"
     [[ -f "$SCRIPT_DIR/mediastack.conf" ]] && log "Deine mediastack.conf bleibt unverändert."
     exec bash "$SELF" update ;;
-  update)   APPLY=1; PULL=1 ;;
+  update)      APPLY=1; PULL=0 ;;
+  full-update) APPLY=1; PULL=1 ;;
   recreate)
     [[ $# -gt 0 ]] || die "Welche Container? z. B.: bash $SELF_NAME recreate jellyfin"
     for c in "$@"; do

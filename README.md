@@ -52,12 +52,13 @@ Einstellungen: `DASHBOARD_ENABLED=true|false`, `P_DASHBOARD=8090`. Die Dateien l
 
 ### Aktionen im Dashboard
 
-Oben im Dashboard steht die Script-Version. Gibt es auf GitHub eine neuere, siehst du **„Update verfügbar“**. Daneben liegen drei Knöpfe:
+Oben im Dashboard steht die Script-Version. Gibt es auf GitHub eine neuere, siehst du **„Update verfügbar“**. Außerdem prüft der Agent alle 6 Stunden, ob es für die laufenden Container neue Images gibt, nach einem Full-Update sofort. Die Leiste zeigt dann z. B. „2 Image-Updates“, betroffene Karten bekommen ein Abzeichen **Image-Update**. Daneben liegen drei Knöpfe:
 
 | Knopf | entspricht |
 |---|---|
-| Self-Update | `bash mediastack.sh self-update`: neues Script, danach Update |
-| Update | `bash mediastack.sh update`: neue Images, geänderte Container neu anlegen |
+| Self-Update | `bash mediastack.sh self-update`: neues Script, danach Update (ohne Images) |
+| Update | `bash mediastack.sh update`: geänderte Einstellungen übernehmen, ohne Image-Download |
+| Full-Update | `bash mediastack.sh full-update`: alle genutzten Images neu laden, Container mit neuem Image neu anlegen |
 | Doctor | `bash mediastack.sh doctor --yes`: Mount prüfen und automatisch reparieren |
 
 Auf jeder Karte gibt es zusätzlich **↻ Neu starten** für den jeweiligen Dienst. Die Ausgabe läuft live in einem Konsolenfenster mit.
@@ -69,7 +70,7 @@ Auf jeder Karte gibt es zusätzlich **↻ Neu starten** für den jeweiligen Dien
   DASHBOARD_TRUSTED_PROXY="192.168.1.125"   # mehrere mit Leerzeichen, Netze als CIDR
   ```
   Nur dieser Proxy darf `X-Forwarded-For` schicken. Die echte Client-IP daraus muss ebenfalls privat sein. Der Login klappt auch über HTTPS mit eigenem Hostnamen. **Der Proxy-Eintrag fürs Dashboard darf nicht aus dem Internet erreichbar sein.**
-- **Erlaubte Aktionen:** nur diese vier. `remove`, der Wechsel des Mediaservers und alles mit Rückfragen bleiben in der Konsole.
+- **Erlaubte Aktionen:** nur diese fünf. `remove`, der Wechsel des Mediaservers und alles mit Rückfragen bleiben in der Konsole.
 - **Technik:** Container `mediastack-agent` (Python, Docker-Socket). Jeder Lauf startet in einem kurzlebigen Container `mediastack-job` (`debian:stable-slim`, `nsenter` auf den Host). Er überlebt deshalb das Neuanlegen von Agent und Dashboard während eines Updates. Es läuft immer nur ein Lauf gleichzeitig. Das Protokoll des letzten Laufs liegt in `appdata/mediastack/agent/job.log`.
 
 ## Plattformen
@@ -163,7 +164,8 @@ Zugangsdaten und API-Keys landen in `/mnt/user/appdata/mediastack/secrets.env` (
 
 ```bash
 bash mediastack.sh                    # installieren/konfigurieren – erneut ausführbar
-bash mediastack.sh update             # Images aktualisieren + geänderte Konfiguration übernehmen
+bash mediastack.sh update             # geänderte Konfiguration übernehmen (ohne Image-Download)
+bash mediastack.sh full-update        # zusätzlich alle genutzten Images neu laden
 bash mediastack.sh self-update        # neue Script-Version von GitHub holen, danach automatisch "update"
 bash mediastack.sh recreate jellyfin  # einzelne Container neu anlegen (mehrere möglich)
 bash mediastack.sh status             # Status der Container + Script-Version
