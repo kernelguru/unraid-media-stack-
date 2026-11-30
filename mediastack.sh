@@ -24,7 +24,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.0.0"
+SCRIPT_VERSION="3.1.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -55,6 +55,9 @@ INSTALL_DOCKER=true                  # Debian/Ubuntu: Docker aus dem offiziellen
 # danach gilt die gespeicherte Wahl. Wechsel: bash mediastack.sh mediaserver emby
 # (Emby: Hardware-Transcoding nur mit Emby Premiere)
 MEDIASERVER=""
+# Host-Netzwerk für den Mediaserver: Apps finden ihn im LAN (7359/udp),
+# DLNA (1900/udp) geht, er meldet seine echte LAN-Adresse. Nur mit Port 8096.
+MEDIASERVER_HOST_NET=true
 
 # Hardware-Beschleunigung für den Mediaserver (Jellyfin):
 #   auto  = erkennen (NVIDIA mit Docker-Runtime → nvenc, Intel → qsv, AMD → vaapi)
@@ -404,6 +407,7 @@ write_default_conf() {
 # ---- Mediaserver ---------------------------------------------------------------
 # Wechsel am besten mit: bash mediastack.sh mediaserver jellyfin|emby
 #MEDIASERVER="$MEDIASERVER"          # jellyfin | emby
+#MEDIASERVER_HOST_NET=$MEDIASERVER_HOST_NET    # Host-Netzwerk (Auto-Erkennung im LAN, DLNA)
 #LANG_CODE="$LANG_CODE"
 #COUNTRY_CODE="$COUNTRY_CODE"
 #JELLYFIN_HWACCEL="$JELLYFIN_HWACCEL" # auto | none | qsv | vaapi | nvenc
@@ -2345,8 +2349,17 @@ for _other in jellyfin emby; do
     remove_ct "$_other" && log "$_other entfernt (Mediaserver ist jetzt $MS_LABEL)"
   fi
 done
+# Netzwerk: Host-Modus (Erkennung im LAN/DLNA) oder Bridge mit Port-Freigabe
+MS_NET=(-p "$P_JELLYFIN:8096")
+if [[ $MEDIASERVER_HOST_NET == true ]]; then
+  if [[ $P_JELLYFIN == 8096 ]]; then
+    MS_NET=(--network host)
+  else
+    warn "$MS_LABEL: Host-Netzwerk braucht Port 8096 (P_JELLYFIN=$P_JELLYFIN) – bleibe beim Bridge-Netz"
+  fi
+fi
 run_ct "$MS_CT" $P_JELLYFIN "$ICON/$MS_CT.png" -- \
-  "${LSIO_ENV[@]}" "${JF_HW_ARGS[@]}" -p $P_JELLYFIN:8096 \
+  "${LSIO_ENV[@]}" "${JF_HW_ARGS[@]}" "${MS_NET[@]}" \
   -v "$APPDATA/$MS_CT:/config" \
   -v "$DATA/media:/data/media" \
   -v "$MOUNT_HOST:$MOUNT_CT:rslave" \

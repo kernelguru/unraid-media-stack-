@@ -207,6 +207,8 @@ Eingerichtet werden bei beiden: Admin-Konto, die Bibliotheken *Filme* und *Serie
 
 **Emby:** Nach der Meldung von Radarr bzw. Sonarr frischt Emby die Bibliothek nur teilweise auf und übergeht dabei neue Ordner. Deshalb legt das Script zusätzlich einen Webhook **„Emby-Scan“** an. Er startet nach Import, Upgrade, Umbenennen und Löschen einen vollständigen Bibliotheksscan (`/emby/Library/Refresh`). Beide nutzen Port 8096. Es läuft immer nur einer.
 
+**Netzwerk:** Der Mediaserver läuft im Host-Netzwerk (`MEDIASERVER_HOST_NET=true`). Nur so finden die Emby- bzw. Jellyfin-Apps den Server im LAN automatisch (7359/udp), DLNA (1900/udp) funktioniert, und der Server meldet seine echte LAN-Adresse statt `172.17.x.x`. Voraussetzung ist Port 8096. Mit einem anderen `P_JELLYFIN` bleibt das Script beim Bridge-Netz.
+
 **Wechsel nach der Installation:**
 ```bash
 bash mediastack.sh mediaserver emby       # bzw. jellyfin
