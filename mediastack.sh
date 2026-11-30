@@ -23,7 +23,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="2.9.0"
+SCRIPT_VERSION="2.9.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2021,6 +2021,14 @@ write_default_conf
 if (( PULL )); then
   log "Hole aktuelle Images"
   for v in ${!IMG_@}; do
+    # nur Images, die in dieser Konfiguration auch laufen
+    case $v in
+      IMG_JELLYFIN)  [[ $MS_CT == jellyfin ]] || continue ;;
+      IMG_EMBY)      [[ $MS_CT == emby ]] || continue ;;
+      IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
+      IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
+      IMG_DASHBOARD|IMG_AGENT|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
+    esac
     docker pull -q "${!v}" >/dev/null && echo "    ${!v}" || warn "Pull fehlgeschlagen: ${!v}"
   done
 fi
