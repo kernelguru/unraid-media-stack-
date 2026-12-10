@@ -14,6 +14,7 @@
 #    bash mediastack.sh recreate NAME.. -> einzelne Container neu anlegen
 #    bash mediastack.sh status          -> Container-Status anzeigen
 #    bash mediastack.sh doctor [--yes]  -> rclone-Mount prüfen + reparieren
+#    bash mediastack.sh notify-test     -> Gotify-Testnachricht
 #    bash mediastack.sh mediaserver jellyfin|emby -> Mediaserver wechseln
 #    bash mediastack.sh watchdog pause|resume -> Mount-Überwachung pausieren
 #    bash mediastack.sh dashboard-status -> Status fürs Dashboard schreiben (läuft minütlich)
@@ -24,7 +25,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.5.0"
+SCRIPT_VERSION="3.6.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -171,6 +172,11 @@ WATCHDOG_ENABLED=true
 # Watchdog prüft auch die Container: gestoppt -> starten, 3x keine Antwort
 # (15 Min.) -> neu starten, max. 3 Neustarts/Stunde. Ausnahmen (Leerzeichen):
 WATCHDOG_IGNORE=""
+# Benachrichtigungen per Gotify (leer = aus). Token: Gotify -> Apps -> Create Application
+GOTIFY_URL=""
+GOTIFY_TOKEN=""
+GOTIFY_PRIORITY=5                    # normale Meldungen; Ausfälle +3
+GOTIFY_ARR=true                      # Radarr/Sonarr melden Downloads/Upgrades selbst an Gotify
 TEMPLATES_RAW="https://raw.githubusercontent.com/recyclarr/config-templates/master"
 
 # Zusätzliche Volumes pro Container ("host:container[:optionen]")
@@ -469,6 +475,9 @@ write_default_conf() {
 # ---- Watchdog & Dashboard -----------------------------------------------------
 #WATCHDOG_ENABLED=$WATCHDOG_ENABLED
 #WATCHDOG_IGNORE="$WATCHDOG_IGNORE"       # Container, die der Watchdog nie startet/neu startet
+#GOTIFY_URL=""                       # z. B. https://gotify.example.de – Benachrichtigungen
+#GOTIFY_TOKEN=""                     # App-Token aus Gotify
+#GOTIFY_PRIORITY=$GOTIFY_PRIORITY  GOTIFY_ARR=$GOTIFY_ARR
 #DASHBOARD_ENABLED=$DASHBOARD_ENABLED  # Seite ohne Login – nur im LAN!
 #DASHBOARD_TRUSTED_PROXY="$DASHBOARD_TRUSTED_PROXY"  # LAN-Proxy für die Knöpfe, z. B. "192.168.1.125"
 #GITHUB_TOKEN=""                     # privates Repo: Fine-grained Token (Contents: Read-only)
@@ -658,6 +667,63 @@ def newer(a, b):
         return False
 
 
+def notify(title, msg, extra=0):
+    url, tok = CONF.get("gotify_url"), CONF.get("gotify_token")
+    if not url or not tok:
+        return
+    try:
+        body = json.dumps({"title": "mediastack: " + title, "message": msg,
+                           "priority": int(CONF.get("gotify_priority", 5)) + extra}).encode()
+        urllib.request.urlopen(urllib.request.Request(url.rstrip("/") + "/message", data=body,
+                               headers={"X-Gotify-Key": tok, "Content-Type": "application/json"}), timeout=10)
+    except Exception:
+        pass
+
+
+NSTATE = "/state/notified.json"
+
+
+def nload():
+    try:
+        return json.load(open(NSTATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def nsave(d):
+    json.dump(d, open(NSTATE + ".tmp", "w")); os.replace(NSTATE + ".tmp", NSTATE)
+
+
+def notify_changes():
+    """Script-/Image-Updates und fertige Läufe je einmal melden."""
+    first = not os.path.exists(NSTATE)      # erster Start: nur Stand merken, nichts melden
+    n = nload()
+    lv, rv = local_version(), remote_version()
+    if first:
+        j = job_state()
+        nsave({"script": rv, "images": sorted(i["container"] for i in images["items"] if i["update"]),
+               "job": j["started"]})
+        return
+    if lv and rv and newer(rv, lv) and n.get("script") != rv:
+        notify("Script-Update", f"Version {rv} verfügbar (installiert: {lv})"); n["script"] = rv
+    if images["t"]:
+        upd = sorted(i["container"] for i in images["items"] if i["update"])
+        new = [c for c in upd if c not in n.get("images", [])]
+        if new:
+            notify("Image-Updates", "Neue Images für: " + ", ".join(new) + " – Full-Update im Dashboard")
+        n["images"] = upd
+    j = job_state()
+    if j["action"] and not j["running"] and j["rc"] is not None and n.get("job") != j["started"]:
+        name = {"self-update": "Self-Update", "update": "Update", "full-update": "Full-Update",
+                "doctor": "Doctor"}.get(j["action"], j["action"])
+        if j["rc"] == 0:
+            notify(name, "erfolgreich abgeschlossen")
+        else:
+            notify(name, f"mit Fehler beendet (Exit {j['rc']}) – Ausgabe im Dashboard", 3)
+        n["job"] = j["started"]
+    nsave(n)
+
+
 def check_images():
     """Vergleicht je Container den lokalen Image-Digest mit der Registry (über den Docker-Daemon)."""
     items = []
@@ -686,6 +752,10 @@ def image_loop():
             pass
         finally:
             images["busy"] = False
+        try:
+            notify_changes()
+        except Exception:
+            pass
         time.sleep(60)
 
 
@@ -863,8 +933,9 @@ PYAGENT
   for c in "${CONTAINERS[@]}"; do [[ $c == mediastack-agent ]] || cts+=("$c"); done
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg st "$AGENT_STATE" --arg self "$SELF" \
         --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" --arg ght "${GITHUB_TOKEN:-}" \
+        --arg gu "${GOTIFY_URL:-}" --arg gt "${GOTIFY_TOKEN:-}" --argjson gp "${GOTIFY_PRIORITY:-5}" \
         --args '{user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, github_token:$ght, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # nginx: statische Seite + /api/ an den Agent – nur private Adressen.
@@ -920,12 +991,29 @@ start_agent() {
     "$IMG_AGENT" python3 -u /app/agent.py
 }
 
+# ---- Benachrichtigungen (Gotify) ------------------------------------------------
+NOTIFY_STATE="$STATE_DIR/notify.json"
+notify() {  # titel text [priorität-zuschlag]
+  [[ -n ${GOTIFY_URL:-} && -n ${GOTIFY_TOKEN:-} ]] || return 0
+  local body; body=$(jq -nc --arg t "$1" --arg m "$2" --argjson p "$(( ${GOTIFY_PRIORITY:-5} + ${3:-0} ))" \
+                       '{title: ("mediastack: " + $t), message: $m, priority: $p}')
+  # Token per stdin (nicht in der Prozessliste)
+  printf 'X-Gotify-Key: %s\nContent-Type: application/json\n' "$GOTIFY_TOKEN" \
+    | curl -s -o /dev/null -m 10 -H @- --data-binary "$body" "${GOTIFY_URL%/}/message" || true
+}
+notify_state_get() { jq -r --arg k "$1" '.[$k] // empty' "$NOTIFY_STATE" 2>/dev/null; }
+notify_state_set() {  # key json-wert
+  local cur; cur=$(cat "$NOTIFY_STATE" 2>/dev/null); jq -e . >/dev/null 2>&1 <<<"$cur" || cur='{}'
+  jq --arg k "$1" --argjson v "$2" '.[$k] = $v' <<<"$cur" > "$NOTIFY_STATE.tmp" && mv -f "$NOTIFY_STATE.tmp" "$NOTIFY_STATE"
+}
+
 # ---- Watchdog: Container und Arr-Health --------------------------------------
 WD_STATE="$STATE_DIR/watchdog.json"
 WD_MAX_RESTARTS=3; WD_FAILS=3; WD_GRACE=300     # Neustarts/Stunde, Fehlversuche, Schonzeit nach Start (s)
 
-wd_action() {  # text – loggen und für das Dashboard merken
+wd_action() {  # text [prio-zuschlag] – loggen, melden, fürs Dashboard merken
   logger -t mediastack "Watchdog: $1"
+  notify "Watchdog" "$1" "${2:-0}"
   WD_JSON=$(jq --arg m "$1" '.actions = ([{t: now, msg: $m}] + (.actions // []))[:20]' <<<"$WD_JSON")
 }
 
@@ -941,7 +1029,7 @@ wd_note_restart() {
 
 wd_giveup() {  # ct grund – einmal melden, dann in Ruhe lassen bis es wieder geht
   if [[ $(jq -r --arg c "$1" '.gaveup[$c] // empty' <<<"$WD_JSON") == "" ]]; then
-    wd_action "$1: $2 – $WD_MAX_RESTARTS Neustarts in einer Stunde, gebe auf"
+    wd_action "$1: $2 – $WD_MAX_RESTARTS Neustarts in einer Stunde, gebe auf" 3
     WD_JSON=$(jq --arg c "$1" '.gaveup[$c] = now' <<<"$WD_JSON")
   fi
 }
@@ -978,6 +1066,7 @@ watchdog_apps() {
     age=$(( $(date +%s) - $(date -d "$started" +%s 2>/dev/null || echo 0) ))
     code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url" 2>/dev/null || true)
     if [[ $code =~ ^[23] || $code == 401 ]]; then
+      [[ -n $(jq -r --arg c "$c" '.gaveup[$c] // empty' <<<"$WD_JSON") ]] && wd_action "$c läuft wieder"
       WD_JSON=$(jq --arg c "$c" '.fails[$c] = 0 | del(.gaveup[$c])' <<<"$WD_JSON"); continue
     fi
     (( age < WD_GRACE )) && continue                            # startet gerade noch
@@ -1003,6 +1092,17 @@ watchdog_apps() {
       '.health[$c] = [$h[] | {type, source, message}]' <<<"$WD_JSON")
   done
   WD_JSON=$(jq '.t = now' <<<"$WD_JSON")
+  # Health-Fehler (type error) nur bei Änderung melden
+  local now_err prev_err m
+  now_err=$(jq -c '[.health | to_entries[] | .key as $a | .value[] | select(.type == "error") | "\($a): \(.message)"] | sort' <<<"$WD_JSON")
+  prev_err=$(notify_state_get health_errors); [[ -n $prev_err ]] || prev_err='[]'
+  if [[ $now_err != "$(jq -c . <<<"$prev_err")" ]]; then
+    while IFS= read -r m; do [[ -n $m ]] && notify "Health-Fehler" "$m" 3; done \
+      < <(jq -nr --argjson a "$now_err" --argjson b "$prev_err" '$a - $b | .[]')
+    while IFS= read -r m; do [[ -n $m ]] && notify "Behoben" "$m"; done \
+      < <(jq -nr --argjson a "$now_err" --argjson b "$prev_err" '$b - $a | .[]')
+    notify_state_set health_errors "$now_err"
+  fi
   printf '%s\n' "$WD_JSON" > "$WD_STATE.tmp" && mv -f "$WD_STATE.tmp" "$WD_STATE"
   # öffentliche Kopie fürs Dashboard (ohne Neustart-Zähler)
   if [[ -d ${DASH_DIR:-/nonexistent} ]]; then
@@ -2128,6 +2228,7 @@ run_doctor() {
           fi
         fi
       fi
+      (( round > 1 )) && DOC_REPAIRED=${DOC_LAST_FIX:-Reparatur}
       if (( DOC_QUIET )); then
         (( round > 1 )) && logger -t mediastack "rclone-Mount repariert"
       else
@@ -2137,7 +2238,7 @@ run_doctor() {
     fi
     if [[ -z $FIX ]]; then dmsg "Keine automatische Reparatur möglich."; return 1; fi
     ask "$FIX_DESC" || return 1
-    dmsg "    Repariere: $FIX_DESC"
+    dmsg "    Repariere: $FIX_DESC"; DOC_LAST_FIX=$FIX_DESC
     $FIX || { dmsg "    Reparatur fehlgeschlagen: $FIX_DESC"; return 1; }
   done
   dmsg "Nach 5 Durchläufen weiterhin fehlerhaft – docker logs rclone-nzbdav prüfen."
@@ -2182,11 +2283,29 @@ case "$CMD" in
     exec 9>/var/run/mediastack-watchdog.lock
     flock -n 9 || exit 0                           # läuft schon
     DOC_AUTO=1; DOC_QUIET=1
-    run_doctor; rc=$?; write_mount_status "$rc" "$LAST_BAD"
+    DOC_REPAIRED=""; run_doctor; rc=$?; write_mount_status "$rc" "$LAST_BAD"
+    # Mount-Meldungen: Reparatur sofort, Ausfall/Erholung nur bei Änderung
+    prev_mount=$(notify_state_get mount_ok)
+    if (( rc == 0 )); then
+      [[ -n $DOC_REPAIRED ]] && notify "rclone-Mount repariert" "$DOC_REPAIRED"
+      [[ $prev_mount == false && -z $DOC_REPAIRED ]] && notify "rclone-Mount" "wieder in Ordnung"
+      notify_state_set mount_ok true
+    elif [[ $prev_mount != false ]]; then
+      notify "rclone-Mount ausgefallen" "${LAST_BAD:-unbekannt} – automatische Reparatur fehlgeschlagen" 3
+      notify_state_set mount_ok false
+    fi
     if [[ -z $(find "$STATE_DIR/update.running" -mmin -120 2>/dev/null) ]]; then detect_ip; watchdog_apps; fi
     [[ $RECYCLARR_ENABLED == true && $TRASH_ANY_GERMAN == true ]] && radarr_fix_profile_language quiet
     [[ $WHISPARR_ENABLED == true && $MS_CT == jellyfin ]] && jf_restrict_adult "${JF_KEY:-}"
     exit $rc ;;
+  notify-test)
+    [[ -n $GOTIFY_URL && -n $GOTIFY_TOKEN ]] || die "GOTIFY_URL und GOTIFY_TOKEN in mediastack.conf setzen"
+    code=$(printf 'X-Gotify-Key: %s\nContent-Type: application/json\n' "$GOTIFY_TOKEN" \
+      | curl -s -o /dev/null -w '%{http_code}' -m 10 -H @- \
+          --data-binary "$(jq -nc --argjson p "$GOTIFY_PRIORITY" '{title:"mediastack: Test", message:"Benachrichtigungen funktionieren ✓", priority:$p}')" \
+          "${GOTIFY_URL%/}/message")
+    [[ $code == 200 ]] && log "Testnachricht gesendet" || die "Gotify antwortet mit HTTP ${code:-–} (URL/Token prüfen)"
+    exit 0 ;;
   dashboard-status)
     trap - ERR; set +e
     [[ $DASHBOARD_ENABLED == true && -d $DASH_DIR ]] || exit 0
@@ -2863,6 +2982,28 @@ if [[ $RECYCLARR_ENABLED == true ]]; then
   fi
   [[ $TRASH_ANY_GERMAN == true ]] && radarr_fix_profile_language
 fi
+
+# ----------------------------- 7c. Gotify (Arr) -------------------------------
+# Radarr/Sonarr melden Download/Upgrade selbst an Gotify. Token kommt maskiert
+# zurück -> Fingerabdruck von URL+Token merken, bei Änderung neu anlegen.
+_gsig=""
+if [[ -n $GOTIFY_URL && -n $GOTIFY_TOKEN && $GOTIFY_ARR == true ]]; then
+  _gsig=$(printf '%s|%s' "$GOTIFY_URL" "$GOTIFY_TOKEN" | md5sum | cut -c1-12)
+fi
+for _a in "radarr|$KEY_RADARR|$RA/api/v3" "sonarr|$KEY_SONARR|$SO/api/v3"; do
+  IFS='|' read -r _n _k _b <<<"$_a"
+  _ids=$(arr "$_k" GET "$_b/notification" 2>/dev/null | jq -r '.[] | select(.implementation == "Gotify" and .name == "mediastack Gotify") | .id') || true
+  if [[ -z $_gsig ]] || [[ $(notify_state_get "gotify_$_n") != "$_gsig" ]]; then
+    for _id in $_ids; do arr "$_k" DELETE "$_b/notification/$_id" >/dev/null || true; done; _ids=""
+  fi
+  if [[ -n $_gsig && -z $_ids ]]; then
+    arr_add "$_k" "$_b" notification Gotify "mediastack Gotify" \
+      "$(jq -nc --arg s "${GOTIFY_URL%/}" --arg t "$GOTIFY_TOKEN" --argjson p "$GOTIFY_PRIORITY" '{server:$s, appToken:$t, priority:$p}')" \
+      '{"onGrab":false,"onDownload":true,"onUpgrade":true,"onRename":false,"onHealthIssue":false,"onApplicationUpdate":false}' \
+      && { notify_state_set "gotify_$_n" "\"$_gsig\""; log "  $_n meldet Downloads an Gotify"; } || true
+  fi
+  [[ -z $_gsig ]] && notify_state_set "gotify_$_n" '""'
+done
 
 # ------------------------------- 8. Jellyfin ---------------------------------
 # HW-Beschleunigung in Jellyfin eintragen (Dashboard → Wiedergabe → Transcoding).

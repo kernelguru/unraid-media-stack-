@@ -193,6 +193,27 @@ Das Script trägt in InfiniDysk automatisch ein (`INFINIDYSK_ARR=true`, Standard
 
 Neue Suchen sind auf höchstens 3 innerhalb von 30 Minuten pro Film oder Episode begrenzt. Die Werte setzt das Script per `NZBDAV_CONFIG__…`. In der InfiniDysk-Oberfläche sind sie deshalb schreibgeschützt. Wer sie selbst pflegen will, setzt `INFINIDYSK_ARR=false`.
 
+## Benachrichtigungen (Gotify)
+
+```bash
+GOTIFY_URL="https://gotify.example.de"   # mediastack.conf
+GOTIFY_TOKEN="A…"                        # Gotify → Apps → Create Application
+#GOTIFY_PRIORITY=5                       # Ausfälle/Fehler bekommen +3
+#GOTIFY_ARR=true                         # Radarr/Sonarr: Download/Upgrade melden
+```
+Test: `bash mediastack.sh notify-test`
+
+| Ereignis | Wann |
+|---|---|
+| Watchdog | Container gestartet bzw. neu gestartet, aufgegeben (+3), läuft wieder |
+| rclone-Mount | automatisch repariert, Ausfall ohne Reparatur (+3), wieder in Ordnung |
+| Arr-Health | neuer Fehler bei Radarr, Sonarr oder Prowlarr (+3), behoben |
+| Updates | neue Script-Version, neue Images (je einmal) |
+| Läufe aus dem Dashboard | Update, Full-Update, Self-Update, Doctor fertig bzw. mit Fehler (+3) |
+| Radarr/Sonarr (`GOTIFY_ARR`) | Film/Episode heruntergeladen, Upgrade. Die Nachrichten kommen direkt aus den Apps, Verbindung „mediastack Gotify“ |
+
+Gemeldet wird nur bei Änderungen, nicht alle 5 Minuten erneut. Der Token geht per stdin an `curl` und taucht nicht in der Prozessliste auf.
+
 ## Theme-Musik für Filme und Serien
 
 ```bash
