@@ -227,6 +227,7 @@ Der Container `mediastack-themes` prüft stündlich alle Serien (Sonarr) und Fil
 - **Filme:** ThemerrDB (LizardByte) liefert einen YouTube-Link, `yt-dlp` lädt den Ton als MP3. Höchstens 40 YouTube-Downloads pro Lauf, `yt-dlp` wird täglich aktualisiert.
 - **Vorhandene Dateien:** Eine vorhandene `theme.mp3` bzw. ein vorhandener `theme-music`-Ordner wird nie überschrieben. Ohne Theme wird 30 Tage später erneut gefragt, nach Fehlern einen Tag später. Der Stand liegt in `appdata/mediastack/themes/state.json`.
 - **Rechtliches:** Plex stellt die TV-Themes nur für die eigene Software bereit, und YouTube-Downloads widersprechen den YouTube-Nutzungsbedingungen. Gedacht ist das nur für den privaten Gebrauch, deshalb ist es standardmäßig aus.
+- **Lautheit:** Alle geladenen Themes werden mit `ffmpeg` (`loudnorm`, EBU R128) auf `THEME_LOUDNESS` angeglichen, Standard −20 LUFS. Bereits geladene einmalig, neue direkt beim Download. Selbst abgelegte `theme.mp3` bleiben unverändert. `THEME_LOUDNESS=off` schaltet das ab.
 - **Log:** `docker logs mediastack-themes`
 
 ## Mediaserver: Jellyfin oder Emby

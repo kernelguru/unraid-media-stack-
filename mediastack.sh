@@ -25,7 +25,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.6.2"
+SCRIPT_VERSION="3.7.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -68,6 +68,8 @@ MEDIASERVER_HOST_NET=true
 THEME_MUSIC=false
 THEME_SERIES=true
 THEME_MOVIES=true
+# Lautheit der geladenen Themes angleichen (LUFS, z. B. -16 lauter, -24 leiser; off = aus)
+THEME_LOUDNESS=-20
 
 # Hardware-Beschleunigung für den Mediaserver (Jellyfin):
 #   auto  = erkennen (NVIDIA mit Docker-Runtime → nvenc, Intel → qsv, AMD → vaapi)
@@ -442,6 +444,7 @@ write_default_conf() {
 #MEDIASERVER_HOST_NET=$MEDIASERVER_HOST_NET    # Host-Netzwerk (Auto-Erkennung im LAN, DLNA)
 #THEME_MUSIC=$THEME_MUSIC                  # theme.mp3 für Filme/Serien laden
 #THEME_SERIES=$THEME_SERIES  THEME_MOVIES=$THEME_MOVIES
+#THEME_LOUDNESS=$THEME_LOUDNESS           # Lautheit in LUFS, off = unverändert
 #LANG_CODE="$LANG_CODE"
 #COUNTRY_CODE="$COUNTRY_CODE"
 #JELLYFIN_HWACCEL="$JELLYFIN_HWACCEL" # auto | none | qsv | vaapi | nvenc
@@ -3365,6 +3368,22 @@ def youtube(url, dest):
         return False, why[:200]
 
 
+LOUD = CONF.get("loudness")          # Ziel in LUFS oder None
+MAX_NORM_PER_RUN = 100
+
+
+def normalize(path):
+    """Lautheit per ffmpeg loudnorm angleichen (EBU R128), Datei an Ort und Stelle ersetzen."""
+    with tempfile.TemporaryDirectory(dir="/state") as d:
+        out = os.path.join(d, "n.mp3")
+        r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", path,
+                            "-af", f"loudnorm=I={LOUD}:TP=-1.5:LRA=11", "-ar", "44100",
+                            "-c:a", "libmp3lame", "-b:a", "192k", out], capture_output=True, text=True, timeout=300)
+        if r.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) < 10000:
+            raise RuntimeError("ffmpeg: " + (r.stderr.strip().splitlines() or ["?"])[-1][:150])
+        place(out, path)
+
+
 def has_theme(path):
     return any(os.path.exists(os.path.join(path, n)) for n in EXISTING)
 
@@ -3385,13 +3404,22 @@ def run_once():
                     items.append(("movie", m.get("title"), m.get("path"), None, m.get("tmdbId")))
         except Exception as e:
             log("Radarr nicht erreichbar:", e)
-    new, missing, present, missing_list = 0, 0, 0, []
+    new, missing, present, missing_list, normed = 0, 0, 0, [], 0
     for kind, title, path, tvdb, tmdb in items:
         if not path or not os.path.isdir(path):
             missing += 1; missing_list.append({"title": title, "path": path}); continue
-        if has_theme(path):
-            present += 1; continue
         key = f"{kind}:{tvdb or tmdb}"
+        if has_theme(path):
+            present += 1
+            # nur selbst geladene Themes (Stand "ok") einmalig angleichen
+            e, f = st.get(key), os.path.join(path, "theme.mp3")
+            if (LOUD is not None and e and e.get("s") == "ok" and e.get("ln") != LOUD
+                    and os.path.isfile(f) and normed < MAX_NORM_PER_RUN):
+                try:
+                    normalize(f); e["ln"] = LOUD; normed += 1; save_state(st)
+                except Exception as ex:
+                    log(f"Lautheit {title}: {ex}"); e["ln"] = LOUD; save_state(st)
+            continue
         if not due(st.get(key)):
             continue
         dest, res, why = os.path.join(path, "theme.mp3"), "none", ""
@@ -3412,6 +3440,11 @@ def run_once():
         st[key] = {"s": res, "t": time.time(), "title": title}
         if why:
             st[key]["why"] = why
+        if res == "ok" and LOUD is not None:
+            try:
+                normalize(dest); st[key]["ln"] = LOUD
+            except Exception as ex:
+                log(f"Lautheit {title}: {ex}")
         if res == "ok":
             new += 1; log(f"♪ {title} ({src})")
         elif res == "error":
@@ -3425,6 +3458,8 @@ def run_once():
             "missing_list": missing_list[:30]}
     for m in missing_list[:10]:
         log(f"Ordner fehlt: {m['title']} ({m['path']})")
+    if normed:
+        log(f"Lautheit angeglichen: {normed} vorhandene Themes ({LOUD} LUFS)")
     tmp = "/state/summary.json.tmp"; json.dump(summ, open(tmp, "w")); os.replace(tmp, "/state/summary.json")
     log(f"Lauf fertig: {new} neu · {present} vorhanden · {summ['none']} ohne Theme · "
         f"{summ['error']} Fehler · {missing} Ordner fehlen")
@@ -3453,8 +3488,9 @@ PYTHEMES
         --argjson pu "$PUID" --argjson pg "$PGID" \
         --argjson se "$([[ $THEME_SERIES == true ]] && echo true || echo false)" \
         --argjson mo "$([[ $THEME_MOVIES == true ]] && echo true || echo false)" \
+        --argjson ln "$([[ $THEME_LOUDNESS =~ ^-?[0-9]+(\.[0-9]+)?$ ]] && echo "$THEME_LOUDNESS" || echo null)" \
      '{radarr:$ra, radarr_key:$rk, sonarr:$sa, sonarr_key:$sk, puid:$pu, pgid:$pg,
-       series:$se, movies:$mo, interval:3600}' > "$THEMES_APP/themes.json.tmp" \
+       series:$se, movies:$mo, loudness:$ln, interval:3600}' > "$THEMES_APP/themes.json.tmp" \
      && chmod 600 "$THEMES_APP/themes.json.tmp" && mv -f "$THEMES_APP/themes.json.tmp" "$THEMES_APP/themes.json"
   _tsig=$(cat "$THEMES_APP/themes.py" "$THEMES_APP/themes.json" | md5sum | cut -c1-12)
   run_ct mediastack-themes "" "$ICON/python.png" -- \
