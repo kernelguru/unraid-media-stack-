@@ -25,7 +25,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.6.0"
+SCRIPT_VERSION="3.6.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -3307,7 +3307,8 @@ def plex_theme(tvdb, dest):
             place(f.name, dest); os.remove(f.name)
             return True
         except urllib.error.HTTPError as e:
-            if e.code == 404:
+            # fehlende Themes beantwortet Plex mit 403 (S3 "AccessDenied") statt 404
+            if e.code in (403, 404, 410):
                 return False
         except Exception:
             continue
