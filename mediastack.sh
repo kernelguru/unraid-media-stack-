@@ -25,7 +25,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.6.1"
+SCRIPT_VERSION="3.6.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1441,6 +1441,7 @@ function ago(t) {
   const m = Math.round((Date.now() / 1000 - t) / 60);
   return m < 1 ? 'gerade eben' : m < 60 ? `vor ${m} Min` : m < 1440 ? `vor ${Math.round(m / 60)} Std` : `vor ${Math.round(m / 1440)} Tagen`;
 }
+const OPEN = new Set();          // aufgeklappte Details über Neuzeichnen hinweg merken
 function renderSystem(sys) {
   const g = $('sysgrid');
   g.querySelectorAll('.card:not(#wdcard)').forEach(e => e.remove());
@@ -1460,6 +1461,19 @@ function renderSystem(sys) {
                   (sm.error ? ` · ${sm.error} Fehler` : '') + (sm.missing ? ` · ${sm.missing} Ordner fehlen` : '');
     else if (s.started && s.running) txt = 'läuft seit ' + new Date(s.started).toLocaleString('de-DE');
     el.querySelector('.info').textContent = txt;
+    if (sm) {
+      const add = (label, rows) => {
+        if (!rows.length) return;
+        const d = document.createElement('details'); d.className = 'info';
+        const su = document.createElement('summary'); su.textContent = `${label} (${rows.length})`; d.appendChild(su);
+        d.open = OPEN.has(c + label); d.ontoggle = () => d.open ? OPEN.add(c + label) : OPEN.delete(c + label);
+        const ul = document.createElement('ul'); rows.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+        d.appendChild(ul); el.appendChild(d);
+      };
+      add('Fehler', (sm.errors || []).map(e => `${e.title}: ${e.why || 'unbekannt'}`));
+      add('Ordner fehlen', (sm.missing_list || []).map(m => `${m.title} – ${m.path}`));
+      add('Ohne Theme', sm.nones || []);
+    }
     const r = document.createElement('div'); r.className = 'acts';
     const b = document.createElement('button'); b.textContent = d.btn;
     b.onclick = () => restart({ name: d.name, ct: c }, b, d.btn, d.ask);
@@ -3339,12 +3353,16 @@ def youtube(url, dest):
         cmd = ["yt-dlp", "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best",
                "-x", "--audio-format", "mp3", "--audio-quality", "192K",
                "--match-filter", "duration < 900", "-o", f"{d}/theme.%(ext)s", url]
-        rc = subprocess.run(cmd, timeout=900).returncode
+        r = subprocess.run(cmd, timeout=900, capture_output=True, text=True)
         f = os.path.join(d, "theme.mp3")
-        if rc == 0 and os.path.isfile(f) and os.path.getsize(f) > 10000:
+        if r.returncode == 0 and os.path.isfile(f) and os.path.getsize(f) > 10000:
             place(f, dest)
-            return True
-    return False
+            return True, ""
+        errs = [l for l in (r.stderr or "").splitlines() if "ERROR" in l] or (r.stderr or "").strip().splitlines()
+        why = (errs[-1] if errs else f"yt-dlp Exit {r.returncode}").replace("ERROR: ", "")
+        if r.returncode == 0:
+            why = "keine passende Tonspur (evtl. länger als 15 Min.)"
+        return False, why[:200]
 
 
 def has_theme(path):
@@ -3367,16 +3385,16 @@ def run_once():
                     items.append(("movie", m.get("title"), m.get("path"), None, m.get("tmdbId")))
         except Exception as e:
             log("Radarr nicht erreichbar:", e)
-    new, missing, present = 0, 0, 0
+    new, missing, present, missing_list = 0, 0, 0, []
     for kind, title, path, tvdb, tmdb in items:
         if not path or not os.path.isdir(path):
-            missing += 1; continue
+            missing += 1; missing_list.append({"title": title, "path": path}); continue
         if has_theme(path):
             present += 1; continue
         key = f"{kind}:{tvdb or tmdb}"
         if not due(st.get(key)):
             continue
-        dest, res = os.path.join(path, "theme.mp3"), "none"
+        dest, res, why = os.path.join(path, "theme.mp3"), "none", ""
         try:
             if kind == "tv" and tvdb and plex_theme(tvdb, dest):
                 res = "ok"; src = "Plex"
@@ -3384,19 +3402,29 @@ def run_once():
                 url = themerr_url("tv_shows" if kind == "tv" else "movies", tmdb) if tmdb else None
                 if url and yt < MAX_YT_PER_RUN:
                     yt += 1; src = "ThemerrDB"
-                    res = "ok" if youtube(url, dest) else "error"
+                    ok, why = youtube(url, dest)
+                    res = "ok" if ok else "error"
                     time.sleep(3)
                 elif url:
                     continue                    # Limit erreicht – nächster Lauf
         except Exception as e:
-            res = "error"; log(f"Fehler bei {title}:", e)
+            res, why = "error", str(e)[:200]
         st[key] = {"s": res, "t": time.time(), "title": title}
+        if why:
+            st[key]["why"] = why
         if res == "ok":
             new += 1; log(f"♪ {title} ({src})")
+        elif res == "error":
+            log(f"✘ {title}: {why}")
         save_state(st)
     vals = [e for k, e in st.items() if k != "_v"]
     summ = {"t": time.time(), "new": new, "present": present, "missing": missing,
-            "none": sum(1 for e in vals if e["s"] == "none"), "error": sum(1 for e in vals if e["s"] == "error")}
+            "none": sum(1 for e in vals if e["s"] == "none"), "error": sum(1 for e in vals if e["s"] == "error"),
+            "errors": [{"title": e.get("title"), "why": e.get("why", "")} for e in vals if e["s"] == "error"][:30],
+            "nones": sorted(e.get("title") or "?" for e in vals if e["s"] == "none")[:100],
+            "missing_list": missing_list[:30]}
+    for m in missing_list[:10]:
+        log(f"Ordner fehlt: {m['title']} ({m['path']})")
     tmp = "/state/summary.json.tmp"; json.dump(summ, open(tmp, "w")); os.replace(tmp, "/state/summary.json")
     log(f"Lauf fertig: {new} neu · {present} vorhanden · {summ['none']} ohne Theme · "
         f"{summ['error']} Fehler · {missing} Ordner fehlen")
