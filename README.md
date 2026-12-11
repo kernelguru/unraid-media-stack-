@@ -221,14 +221,17 @@ So funktioniert die Einstellungsseite:
 - Streams laufen über den eingebauten Proxy von AIOStreams (`AIOSTREAMS_AUTH` = Admin-Login). Die WebDAV-Zugangsdaten landen so nicht in Stream-Links.
 - Die Apps brauchen meist **HTTPS**, dafür ist der Proxy da.
 
-### Proxy mit Zertifikat per DNS-01 (`PROXY_ENABLED`)
-- **Traefik** (`mediastack-proxy`) mit Wildcard-Zertifikat `*.PROXY_DOMAIN` von Let's Encrypt per DNS-01.
-- **DNS-Anbieter** (`PROXY_DNS_PROVIDER`): alle, die Traefik/lego kennt. In der Auswahl stehen deSEC, Cloudflare, Hetzner, IONOS, netcup, PowerDNS, ALL-INKL, INWX, IPv64, Duck DNS, Dynu, Gandi, OVH, Route 53, DigitalOcean, Porkbun und Namecheap. Die Seite zeigt die nötigen Variablen an. Die Zugangsdaten stehen in `PROXY_DNS_CREDS` als `VAR=Wert` je Zeile, z. B. `CF_DNS_API_TOKEN=…`. Der alte `DESEC_TOKEN` gilt weiter.
-- **Hostnamen:** `dashboard`, `seerr`, `emby`/`jellyfin`, `radarr`, `sonarr`, `prowlarr`, `infinidysk` sowie `nzbhydra`/`aiostreams`, jeweils `.PROXY_DOMAIN`. Alle Router sind **nur aus privaten Netzen** erreichbar.
-- **Unraid:** Pflicht ist eine **eigene LAN-IP** (`PROXY_IP`, Docker-Netz `br0`), denn 80/443 gehören der Unraid-Oberfläche. **Debian:** ohne `PROXY_IP` auf Port 80/443 des Servers.
-- **DNS:** Mit `PROXY_DNS_RECORDS=true` legt das Script bei deSEC bzw. Cloudflare A-Records (andere Anbieter: selbst anlegen) aller Hostnamen auf die Proxy-IP an. Zeigen öffentliche DNS-Einträge auf private IPs, blockt der Router das oft (DNS-Rebind-Schutz). In der FRITZ!Box dann unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* die Domain eintragen.
-- Das Dashboard ist über `https://dashboard.PROXY_DOMAIN` erreichbar, die Knöpfe funktionieren auch dort (der Proxy wird automatisch vertraut). Die App-Links im Dashboard zeigen dann auf die HTTPS-Adressen.
-- Läuft neben Zoraxy, beide stören sich nicht.
+### Proxy mit HTTPS (`PROXY_ENABLED`)
+- **Traefik** (`mediastack-proxy`), Zertifikate von Let's Encrypt. Alle Dienste sind **nur aus privaten Netzen** erreichbar.
+- **Zertifikat über** (`PROXY_CHALLENGE`):
+  - **DNS-01** (empfohlen): ein Wildcard-Zertifikat für die Stamm-Domain und `*.Stamm-Domain`, ohne Portfreigabe. Braucht die Zugangsdaten des DNS-Anbieters.
+  - **TLS-ALPN-01**: ein Zertifikat pro Hostname. **Port 443 muss aus dem Internet auf den Proxy weitergeleitet sein.** Kein DNS-Anbieter nötig. Die Dienste bleiben trotzdem nur im LAN erreichbar, von außen kommt nur die Prüfung von Let's Encrypt durch.
+- **DNS-Anbieter** als Auswahl (deSEC, Cloudflare, Hetzner, IONOS, netcup, PowerDNS, ALL-INKL, INWX, IPv64, Duck DNS, Dynu, Gandi, OVH, Route 53, DigitalOcean, Porkbun, Namecheap oder „Anderer“ mit lego-ID). Jeder Anbieter hat eigene, beschriftete Felder mit Hinweis, wo es den Wert gibt. Leere Felder bleiben unverändert. Bei deSEC und Cloudflare prüft **„Zugang prüfen & Domains laden“** den Zugang und füllt die Auswahl der Stamm-Domain.
+- **Stamm-Domain** (`PROXY_DOMAIN`): Das Dashboard bekommt sie selbst, die Dienste bekommen Subdomains. Empfehlung: eine eigene Subdomain wie `media.example.de` statt der Haupt-Domain.
+- **Subdomains** (`PROXY_SUBDOMAINS`), Vorschlag: Dashboard `@` (= Stamm-Domain), `seerr`, `emby`/`jellyfin`, `radarr`, `sonarr`, `prowlarr`, `hydra`, `aio`, `dav` (InfiniDysk). Jeder Dienst lässt sich umbenennen oder abschalten, die volle Adresse steht als Vorschau daneben.
+- **Unraid:** eigene LAN-IP (`PROXY_IP`, Netz `br0`), denn 80/443 gehören der Unraid-Oberfläche. **Debian:** ohne `PROXY_IP` auf 80/443 des Servers.
+- **A-Records** (`PROXY_DNS_RECORDS`, deSEC/Cloudflare): für alle eingeschalteten Hostnamen auf die Proxy-IP. **Vorhandene fremde Einträge werden nie überschrieben** (z. B. deine Webseite auf der Haupt-Domain). Das Script ändert nur Einträge, die es selbst angelegt hat (`appdata/mediastack/dns-managed`). Router mit DNS-Rebind-Schutz (FRITZ!Box): Domain als Ausnahme eintragen.
+- Das Dashboard ist über seine HTTPS-Adresse samt Knöpfen erreichbar, die App-Links zeigen auf die HTTPS-Adressen. Zoraxy läuft unabhängig daneben.
 
 ## Benachrichtigungen (Gotify)
 

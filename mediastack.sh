@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.1.5"
+SCRIPT_VERSION="4.2.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -185,6 +185,8 @@ PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-0
 PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
 PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
 PROXY_NETWORK=""                     # Docker-Netz für PROXY_IP (leer: Unraid br0)
+PROXY_CHALLENGE="dns"                # dns = DNS-01 (Wildcard, nur LAN) | tls = TLS-ALPN-01 (443 von außen nötig)
+PROXY_SUBDOMAINS=""                  # "dienst=sub;…" ("@" = Stamm-Domain, "-" = aus); leer = Vorschlag
 PROXY_DNS_PROVIDER="desec"           # Traefik/lego-Anbieter: desec, cloudflare, hetzner, ionos, netcup, pdns, …
 PROXY_DNS_CREDS=""                   # Zugangsdaten des Anbieters: "VAR=Wert;VAR2=Wert2"
 DESEC_TOKEN=""                       # (älter) deSEC-Token, gilt wenn PROXY_DNS_CREDS leer
@@ -266,7 +268,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
               INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
-              PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RECORDS GOTIFY_URL 
+              PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
               P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
               JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES IMG_INFINIDYSK 
@@ -660,7 +662,7 @@ write_agent() {
 # mediastack-agent: Aktionen fürs Dashboard (nur über das Dashboard-nginx, nur LAN).
 # Startet Script-Läufe in einem eigenen Job-Container (überlebt das Neuanlegen
 # von Agent/Dashboard) und startet Container über die Docker-API neu.
-import hmac, http.client, json, os, re, secrets, shlex, shutil, socket, threading, time, urllib.parse, urllib.request
+import hmac, http.client, json, os, re, secrets, shlex, shutil, socket, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = json.load(open(os.environ.get("AGENT_CONF", "/app/agent.json")))
@@ -793,7 +795,7 @@ def notify_changes():
 
 SETTINGS = "/state/settings.env"
 HISTORY = "/state/settings-history"
-SECRET_TYPES = ("secret", "kv")
+SECRET_TYPES = ("secret", "kv", "creds")
 CHECK = {
     "bool": r"^(true|false)$",
     "domain": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
@@ -813,6 +815,8 @@ CHECK = {
     "cron": r"^(@(hourly|daily|weekly|monthly)|([\d*/,-]+ ){4}[\d*/,-]+)$",
     "provider": r"^[a-z0-9]{2,30}$",
     "image": r"^[a-z0-9][a-z0-9._/:@-]{0,199}$",
+    "zone": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
+    "subdomains": r"^([a-z0-9]{2,20}=(@|-|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(;|$))*$",
 }
 
 
@@ -838,7 +842,7 @@ def settings_read(path=SETTINGS):
 def masked(f, v):
     if f["type"] == "secret":
         return {"set": bool(v)}
-    if f["type"] == "kv":
+    if f["type"] in ("kv", "creds"):
         return {"set": bool(v), "keys": [x.split("=", 1)[0] for x in v.split(";") if x]}
     return v
 
@@ -878,7 +882,7 @@ def validate(f, v):
         if not re.match(r"^\d{1,6}$", v) or not lo <= int(v) <= hi:
             raise ValueError
         return v
-    if t == "kv":
+    if t in ("kv", "creds"):
         parts = [x.strip() for x in v.replace(";", "\n").splitlines() if x.strip()]
         for x in parts:
             if not re.match(r"^[A-Z][A-Z0-9_]{1,60}=[^\s'\"\\|;]{1,300}$", x):
@@ -922,6 +926,10 @@ def settings_save(values):
             val = validate(f, v)
         except ValueError:
             return 400, {"error": f"Ungültiger Wert für {f['label']}"}, None
+        if f["type"] == "creds":                        # einzelne Variablen ergänzen/ersetzen
+            cur = dict(x.split("=", 1) for x in saved.get(k, "").split(";") if "=" in x)
+            cur.update(dict(x.split("=", 1) for x in val.split(";") if "=" in x))
+            val = ";".join(f"{a}={b}" for a, b in cur.items())
         if k == "MEDIASERVER":                         # kein Wert in settings.env, sondern Wechsel
             if val != meta.get("values", {}).get("MEDIASERVER"):
                 action = "mediaserver-" + val
@@ -929,6 +937,29 @@ def settings_save(values):
         saved[k] = val
     write_settings(saved)
     return 200, {"ok": True}, action
+
+
+def dns_zones(provider, creds):
+    """Zonen von deSEC/Cloudflare; fehlende Werte aus den gespeicherten Zugangsdaten."""
+    saved = settings_read()
+    cur = dict(x.split("=", 1) for x in saved.get("PROXY_DNS_CREDS", "").split(";") if "=" in x)
+    cur.update({k: v for k, v in (creds or {}).items() if v})
+    if provider == "desec":
+        tok = cur.get("DESEC_TOKEN") or saved.get("DESEC_TOKEN") or CONF.get("desec_token")
+        if not tok:
+            return 400, {"error": "API-Token fehlt"}
+        req = urllib.request.Request("https://desec.io/api/v1/domains/", headers={"Authorization": "Token " + tok})
+        names = [d["name"] for d in json.load(urllib.request.urlopen(req, timeout=15))]
+    elif provider == "cloudflare":
+        tok = cur.get("CF_DNS_API_TOKEN") or cur.get("CLOUDFLARE_DNS_API_TOKEN")
+        if not tok:
+            return 400, {"error": "API-Token fehlt"}
+        req = urllib.request.Request("https://api.cloudflare.com/client/v4/zones?per_page=50",
+                                     headers={"Authorization": "Bearer " + tok})
+        names = [z["name"] for z in json.load(urllib.request.urlopen(req, timeout=15)).get("result", [])]
+    else:
+        return 400, {"error": "Für diesen Anbieter gibt es keine Zonenliste – Domain bitte eintragen"}
+    return 200, {"zones": sorted(names)}
 
 
 def settings_restore(stamp):
@@ -1124,6 +1155,13 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/logout":
             with lock: sessions.pop(self.headers.get("X-Auth-Token", ""), None)
             return self.send(200, {"ok": True})
+        if p == "/api/dns/zones":
+            try:
+                return self.send(*dns_zones(str(b.get("provider", "")), b.get("creds") or {}))
+            except urllib.error.HTTPError as e:
+                return self.send(400, {"error": f"Anbieter antwortet mit HTTP {e.code} – Token prüfen"})
+            except Exception as e:
+                return self.send(400, {"error": f"Anbieter nicht erreichbar: {e}"[:200]})
         if p in ("/api/settings", "/api/settings/restore"):
             if job_state()["running"]:
                 return self.send(409, {"error": "Es läuft gerade eine Aktion – bitte warten."})
@@ -1429,12 +1467,52 @@ PYAGENT
   "effect": "Proxy wird angelegt/entfernt"
  },
  {
+  "key": "PROXY_CHALLENGE",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Zertifikat über",
+  "type": "select",
+  "options": [
+   "dns",
+   "tls"
+  ],
+  "optlabels": {
+   "dns": "DNS-01 – Wildcard, keine Portfreigabe (empfohlen)",
+   "tls": "TLS-ALPN-01 – Port 443 muss aus dem Internet zum Proxy weitergeleitet sein"
+  },
+  "help": "Die Dienste bleiben in beiden Fällen nur aus dem LAN erreichbar",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_PROVIDER",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "DNS-Anbieter",
+  "type": "provider",
+  "help": "bei TLS-ALPN-01 nur für automatische A-Records nötig",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_CREDS",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Zugangsdaten",
+  "type": "creds",
+  "help": "leere Felder = unverändert",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
   "key": "PROXY_DOMAIN",
   "group": "Proxy (HTTPS, nur LAN)",
-  "label": "Domain",
-  "type": "domain",
-  "help": "z. B. media.example.de → seerr.media.example.de",
+  "label": "Stamm-Domain",
+  "type": "zone",
+  "help": "z. B. example.de oder media.example.de – das Dashboard bekommt sie selbst, die Dienste Subdomains",
   "effect": "Proxy, Dashboard-Links"
+ },
+ {
+  "key": "PROXY_SUBDOMAINS",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Subdomains",
+  "type": "subdomains",
+  "help": "„@“ = Stamm-Domain selbst; Haken aus = nicht über den Proxy",
+  "effect": "Proxy, DNS-Einträge, Dashboard-Links"
  },
  {
   "key": "PROXY_IP",
@@ -1450,22 +1528,6 @@ PYAGENT
   "label": "Docker-Netz für die IP",
   "type": "text",
   "help": "leer = br0 (Unraid)",
-  "effect": "Proxy wird neu angelegt"
- },
- {
-  "key": "PROXY_DNS_PROVIDER",
-  "group": "Proxy (HTTPS, nur LAN)",
-  "label": "DNS-Anbieter",
-  "type": "provider",
-  "help": "für das Zertifikat (DNS-01)",
-  "effect": "Proxy wird neu angelegt"
- },
- {
-  "key": "PROXY_DNS_CREDS",
-  "group": "Proxy (HTTPS, nur LAN)",
-  "label": "Zugangsdaten",
-  "type": "kv",
-  "help": "je Zeile VARIABLE=Wert – leer lassen = unverändert",
   "effect": "Proxy wird neu angelegt"
  },
  {
@@ -1662,23 +1724,40 @@ PYAGENT
 SCHEMA
   cat > "$AGENT_APP/dns-providers.json" <<'PROVIDERS'
 [
- {"id":"desec","name":"deSEC","vars":["DESEC_TOKEN"],"records":true},
- {"id":"cloudflare","name":"Cloudflare","vars":["CF_DNS_API_TOKEN"],"records":true},
- {"id":"hetzner","name":"Hetzner","vars":["HETZNER_API_TOKEN"],"hint":"ältere Traefik-Versionen: HETZNER_API_KEY"},
- {"id":"ionos","name":"IONOS","vars":["IONOS_API_KEY"]},
- {"id":"netcup","name":"netcup","vars":["NETCUP_CUSTOMER_NUMBER","NETCUP_API_KEY","NETCUP_API_PASSWORD"]},
- {"id":"pdns","name":"PowerDNS","vars":["PDNS_API_URL","PDNS_API_KEY"]},
- {"id":"allinkl","name":"ALL-INKL","vars":["ALL_INKL_LOGIN","ALL_INKL_PASSWORD"]},
- {"id":"inwx","name":"INWX","vars":["INWX_USERNAME","INWX_PASSWORD"]},
- {"id":"ipv64","name":"IPv64","vars":["IPV64_API_KEY"]},
- {"id":"duckdns","name":"Duck DNS","vars":["DUCKDNS_TOKEN"]},
- {"id":"dynu","name":"Dynu","vars":["DYNU_API_KEY"]},
- {"id":"gandiv5","name":"Gandi","vars":["GANDIV5_PERSONAL_ACCESS_TOKEN"]},
- {"id":"ovh","name":"OVH","vars":["OVH_ENDPOINT","OVH_APPLICATION_KEY","OVH_APPLICATION_SECRET","OVH_CONSUMER_KEY"]},
- {"id":"route53","name":"Amazon Route 53","vars":["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_REGION"]},
- {"id":"digitalocean","name":"DigitalOcean","vars":["DO_AUTH_TOKEN"]},
- {"id":"porkbun","name":"Porkbun","vars":["PORKBUN_API_KEY","PORKBUN_SECRET_API_KEY"]},
- {"id":"namecheap","name":"Namecheap","vars":["NAMECHEAP_API_USER","NAMECHEAP_API_KEY"]}
+ {"id":"desec","name":"deSEC","zones":true,"records":true,"guide":"desec.io → Token Management → neuen Token anlegen (Rechte auf die Domain)",
+  "vars":[{"var":"DESEC_TOKEN","label":"API-Token"}]},
+ {"id":"cloudflare","name":"Cloudflare","zones":true,"records":true,"guide":"Cloudflare → Profil → API-Tokens → Vorlage „Zone-DNS bearbeiten“",
+  "vars":[{"var":"CF_DNS_API_TOKEN","label":"API-Token"}]},
+ {"id":"hetzner","name":"Hetzner","guide":"Hetzner Console → Projekt → Sicherheit → API-Tokens (Lesen & Schreiben). Ältere Traefik: HETZNER_API_KEY aus dns.hetzner.com",
+  "vars":[{"var":"HETZNER_API_TOKEN","label":"API-Token"}]},
+ {"id":"ionos","name":"IONOS","guide":"developer.hosting.ionos.de → API-Key erzeugen; Format Präfix.Geheimnis",
+  "vars":[{"var":"IONOS_API_KEY","label":"API-Key (präfix.geheimnis)"}]},
+ {"id":"netcup","name":"netcup","guide":"netcup CCP → Stammdaten → API: API-Key und API-Passwort erzeugen",
+  "vars":[{"var":"NETCUP_CUSTOMER_NUMBER","label":"Kundennummer"},{"var":"NETCUP_API_KEY","label":"API-Key"},{"var":"NETCUP_API_PASSWORD","label":"API-Passwort"}]},
+ {"id":"pdns","name":"PowerDNS","guide":"Eigener PowerDNS: API in pdns.conf aktivieren (api=yes, api-key=…)",
+  "vars":[{"var":"PDNS_API_URL","label":"API-URL (z. B. http://pdns:8081)"},{"var":"PDNS_API_KEY","label":"API-Key"}]},
+ {"id":"allinkl","name":"ALL-INKL","guide":"KAS-Login (Benutzer und Passwort des KAS)",
+  "vars":[{"var":"ALL_INKL_LOGIN","label":"KAS-Login"},{"var":"ALL_INKL_PASSWORD","label":"KAS-Passwort"}]},
+ {"id":"inwx","name":"INWX","guide":"INWX-Zugang; bei aktivierter 2FA zusätzlich INWX_SHARED_SECRET über „Anderer“",
+  "vars":[{"var":"INWX_USERNAME","label":"Benutzername"},{"var":"INWX_PASSWORD","label":"Passwort"}]},
+ {"id":"ipv64","name":"IPv64","guide":"ipv64.net → Konto → API-Key",
+  "vars":[{"var":"IPV64_API_KEY","label":"API-Key"}]},
+ {"id":"duckdns","name":"Duck DNS","guide":"duckdns.org → Token oben auf der Seite",
+  "vars":[{"var":"DUCKDNS_TOKEN","label":"Token"}]},
+ {"id":"dynu","name":"Dynu","guide":"dynu.com → Control Panel → API Credentials",
+  "vars":[{"var":"DYNU_API_KEY","label":"API-Key"}]},
+ {"id":"gandiv5","name":"Gandi","guide":"Gandi → Konto → Sicherheit → Persönliches Zugriffstoken (Domains: DNS verwalten)",
+  "vars":[{"var":"GANDIV5_PERSONAL_ACCESS_TOKEN","label":"Persönliches Zugriffstoken"}]},
+ {"id":"ovh","name":"OVH","guide":"api.ovh.com/createToken – Endpunkt z. B. ovh-eu",
+  "vars":[{"var":"OVH_ENDPOINT","label":"Endpunkt (z. B. ovh-eu)"},{"var":"OVH_APPLICATION_KEY","label":"Application Key"},{"var":"OVH_APPLICATION_SECRET","label":"Application Secret"},{"var":"OVH_CONSUMER_KEY","label":"Consumer Key"}]},
+ {"id":"route53","name":"Amazon Route 53","guide":"IAM-Benutzer mit Route-53-Rechten",
+  "vars":[{"var":"AWS_ACCESS_KEY_ID","label":"Access Key ID"},{"var":"AWS_SECRET_ACCESS_KEY","label":"Secret Access Key"},{"var":"AWS_REGION","label":"Region (z. B. eu-central-1)"}]},
+ {"id":"digitalocean","name":"DigitalOcean","guide":"DigitalOcean → API → Tokens (Schreibrecht)",
+  "vars":[{"var":"DO_AUTH_TOKEN","label":"API-Token"}]},
+ {"id":"porkbun","name":"Porkbun","guide":"porkbun.com → Account → API Access; API-Zugriff je Domain einschalten",
+  "vars":[{"var":"PORKBUN_API_KEY","label":"API-Key"},{"var":"PORKBUN_SECRET_API_KEY","label":"Secret API-Key"}]},
+ {"id":"namecheap","name":"Namecheap","guide":"Profil → Tools → API Access; IP des Servers freischalten",
+  "vars":[{"var":"NAMECHEAP_API_USER","label":"API-Benutzer"},{"var":"NAMECHEAP_API_KEY","label":"API-Key"}]}
 ]
 PROVIDERS
   local _vals='{}' _k _v _locked=("${CONF_LOCKED[@]}")
@@ -1856,28 +1935,51 @@ proxy_dns_env() {
   return 0
 }
 proxy_dns_var() { proxy_dns_env | sed -n "s/^$1=//p" | head -1; }
-proxy_active() { [[ $PROXY_ENABLED == true && -n $PROXY_DOMAIN && -n $(proxy_dns_env) ]]; }
-proxy_hosts() {  # "sub|ziel" – Ziel über das Gateway des mediastack-Netzes (= Host)
-  local gw=$1
-  echo "dashboard|http://dashboard:80"
-  echo "seerr|http://$gw:$P_SEERR"
-  echo "$MS_CT|http://$gw:$P_JELLYFIN"
-  echo "radarr|http://$gw:$P_RADARR"
-  echo "sonarr|http://$gw:$P_SONARR"
-  echo "prowlarr|http://$gw:$P_PROWLARR"
-  echo "infinidysk|http://$gw:$P_INFINIDYSK"
-  [[ $WHISPARR_ENABLED == true ]] && echo "whisparr|http://$gw:$P_WHISPARR"
-  [[ $NZBHYDRA_ENABLED == true ]] && echo "nzbhydra|http://$gw:$P_NZBHYDRA"
-  [[ $AIOSTREAMS_ENABLED == true ]] && echo "aiostreams|http://$gw:$P_AIOSTREAMS"
+proxy_active() {
+  [[ $PROXY_ENABLED == true && -n $PROXY_DOMAIN ]] || return 1
+  [[ $PROXY_CHALLENGE == tls || -n $(proxy_dns_env) ]]
+}
+# Subdomain je Dienst: Vorschlag, überschreibbar mit PROXY_SUBDOMAINS ("dienst=sub;…", @ = Stamm, - = aus)
+PROXY_SUB_DEFAULT="dashboard=@;seerr=seerr;emby=emby;jellyfin=jellyfin;radarr=radarr;sonarr=sonarr;prowlarr=prowlarr;whisparr=whisparr;nzbhydra=hydra;aiostreams=aio;infinidysk=dav"
+proxy_sub() {  # dienst -> sub (@, -, name)
+  local kv v=""
+  for kv in ${PROXY_SUB_DEFAULT//;/ } ${PROXY_SUBDOMAINS//;/ }; do [[ ${kv%%=*} == "$1" ]] && v=${kv#*=}; done
+  echo "${v:--}"
+}
+proxy_fqdn() {  # dienst -> voller Hostname oder leer (aus)
+  local sub; sub=$(proxy_sub "$1")
+  case $sub in -) ;; @) echo "$PROXY_DOMAIN" ;; *) echo "$sub.$PROXY_DOMAIN" ;; esac
+}
+proxy_hosts() {  # "dienst|ziel|hostname" – nur eingeschaltete; Ziel über das Gateway des mediastack-Netzes
+  local gw=$1 l d t h
+  {
+    echo "dashboard|http://dashboard:80"
+    echo "seerr|http://$gw:$P_SEERR"
+    echo "$MS_CT|http://$gw:$P_JELLYFIN"
+    echo "radarr|http://$gw:$P_RADARR"
+    echo "sonarr|http://$gw:$P_SONARR"
+    echo "prowlarr|http://$gw:$P_PROWLARR"
+    echo "infinidysk|http://$gw:$P_INFINIDYSK"
+    [[ $WHISPARR_ENABLED == true ]] && echo "whisparr|http://$gw:$P_WHISPARR"
+    [[ $NZBHYDRA_ENABLED == true ]] && echo "nzbhydra|http://$gw:$P_NZBHYDRA"
+    [[ $AIOSTREAMS_ENABLED == true ]] && echo "aiostreams|http://$gw:$P_AIOSTREAMS"
+  } | while IFS='|' read -r d t; do
+    h=$(proxy_fqdn "$d"); [[ -n $h ]] && echo "$d|$t|$h"
+  done
   return 0
 }
-proxy_url() {  # sub -> https-Adresse (oder leer); immer Exit 0 (set -e)
-  if proxy_active; then echo "https://$1.$PROXY_DOMAIN"; fi
+proxy_url() {  # dienst -> https-Adresse (oder leer); immer Exit 0 (set -e)
+  local h
+  if proxy_active; then h=$(proxy_fqdn "$1"); [[ -n $h ]] && echo "https://$h"; fi
   return 0
 }
 
+DNS_MANAGED="$STATE_DIR/dns-managed"   # vom Script angelegte Namen – nur diese dürfen geändert werden
+dns_is_managed() { grep -qxF "$1" "$DNS_MANAGED" 2>/dev/null; }
+dns_mark_managed() { dns_is_managed "$1" || echo "$1" >> "$DNS_MANAGED"; }
+
 proxy_record_names() {  # volle Hostnamen
-  local h; while IFS='|' read -r h _; do echo "$h.$PROXY_DOMAIN"; done < <(proxy_hosts x)
+  local h; while IFS='|' read -r _ _ h; do echo "$h"; done < <(proxy_hosts x)
 }
 
 dns_records() {  # ip – A-Records beim DNS-Anbieter (deSEC, Cloudflare)
@@ -1889,7 +1991,7 @@ dns_records() {  # ip – A-Records beim DNS-Anbieter (deSEC, Cloudflare)
 }
 
 cloudflare_records() {  # ip
-  local ip=$1 tok zone="" zid="" z n id body
+  local ip=$1 tok zone="" zid="" z n id body cur
   tok=$(proxy_dns_var CF_DNS_API_TOKEN); [[ -n $tok ]] || tok=$(proxy_dns_var CLOUDFLARE_DNS_API_TOKEN)
   [[ -n $tok ]] || { warn "  Cloudflare: CF_DNS_API_TOKEN fehlt"; return 1; }
   cf() { printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$tok" | curl -s -m 20 -H @- "$@"; }
@@ -1900,7 +2002,12 @@ cloudflare_records() {  # ip
   local cnt=0
   while read -r n; do
     body=$(jq -nc --arg n "$n" --arg ip "$ip" '{type: "A", name: $n, content: $ip, ttl: 1, proxied: false}')
-    id=$(cf "https://api.cloudflare.com/client/v4/zones/$zid/dns_records?type=A&name=$n" | jq -r '.result[0].id // empty')
+    read -r id cur < <(cf "https://api.cloudflare.com/client/v4/zones/$zid/dns_records?type=A&name=$n" \
+                         | jq -r '.result[0] | "\(.id // "") \(.content // "")"' 2>/dev/null) || true
+    if [[ -n $id && $cur != "$ip" ]] && ! dns_is_managed "$n"; then
+      warn "  Cloudflare: $n zeigt schon auf $cur (nicht vom Script) – nicht überschrieben"; continue
+    fi
+    dns_mark_managed "$n"
     if [[ -n $id ]]; then cf -X PUT --data-binary "$body" "https://api.cloudflare.com/client/v4/zones/$zid/dns_records/$id" >/dev/null
     else cf -X POST --data-binary "$body" "https://api.cloudflare.com/client/v4/zones/$zid/dns_records" >/dev/null; fi
     cnt=$((cnt + 1))
@@ -1916,13 +2023,23 @@ desec_records() {  # ip – A-Records der Hostnamen in der passenden deSEC-Zone 
     [[ $PROXY_DOMAIN == "$z" || $PROXY_DOMAIN == *".$z" ]] && (( ${#z} > ${#zone} )) && zone=$z
   done
   [[ -n $zone ]] || { warn "  deSEC: keine Zone passend zu $PROXY_DOMAIN gefunden (Token-Rechte?)"; return 1; }
-  sub=${PROXY_DOMAIN%"$zone"}; sub=${sub%.}
-  body=$(while IFS='|' read -r h _; do
-           printf '%s\n' "${h}${sub:+.$sub}"
-         done < <(proxy_hosts x) | jq -R . | jq -sc --arg ip "$ip" '[.[] | {subname: ., type: "A", ttl: 3600, records: [$ip]}]')
+  # vorhandene A-Records: fremde (nicht vom Script angelegte, andere IP) nie überschreiben
+  local existing names=() n cur
+  existing=$(curl -s -m 15 -H "Authorization: Token $DESEC_TOKEN" "https://desec.io/api/v1/domains/$zone/rrsets/?type=A" 2>/dev/null)
+  jq -e 'type == "array"' >/dev/null 2>&1 <<<"$existing" || existing='[]'
+  while IFS= read -r h; do
+    sub=${h%"$zone"}; sub=${sub%.}
+    cur=$(jq -r --arg s "$sub" '.[] | select(.subname == $s) | .records | join(",")' <<<"$existing")
+    if [[ -n $cur && $cur != "$ip" ]] && ! dns_is_managed "$h"; then
+      warn "  deSEC: $h zeigt schon auf $cur (nicht vom Script) – nicht überschrieben"; continue
+    fi
+    names+=("$sub"); dns_mark_managed "$h"
+  done < <(proxy_record_names)
+  (( ${#names[@]} )) || return 0
+  body=$(printf '%s\n' "${names[@]}" | jq -R . | jq -sc --arg ip "$ip" '[.[] | {subname: ., type: "A", ttl: 3600, records: [$ip]}]')
   if printf 'Authorization: Token %s\nContent-Type: application/json\n' "$DESEC_TOKEN" \
      | curl -sf -m 20 -o /dev/null -H @- -X PATCH --data-binary "$body" "https://desec.io/api/v1/domains/$zone/rrsets/"; then
-    log "  deSEC: $(jq length <<<"$body") A-Records in $zone → $ip"
+    log "  deSEC: ${#names[@]} A-Records in $zone → $ip"
   else
     warn "  deSEC: A-Records konnten nicht gesetzt werden"
   fi
@@ -2143,10 +2260,16 @@ write_dashboard() {
   fi
   # mit Proxy: Links auf die HTTPS-Adressen
   if proxy_active; then
-    jq --arg d "$PROXY_DOMAIN" --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
+    local _pm='{}' _d _u
+    for _d in seerr radarr sonarr prowlarr infinidysk whisparr nzbhydra aiostreams "$MS_CT"; do
+      _u=$(proxy_url "$_d"); [[ -n $_u ]] && _pm=$(jq --arg k "$_d" --arg u "$_u" '.[$k] = $u' <<<"$_pm")
+    done
+    jq --argjson pm "$_pm" --arg d "$PROXY_DOMAIN" --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
        ({Seerr:"seerr", Radarr:"radarr", Sonarr:"sonarr", Prowlarr:"prowlarr", InfiniDysk:"infinidysk",
          Whisparr:"whisparr", NZBHydra2:"nzbhydra", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
-       | .apps |= map(if $m[.name] then .url = ("https://\($m[.name]).\($d)/" + (if .name == "AIOStreams" then (.url | sub("^https?://[^/]+/"; "")) else "" end)) else . end)
+       | .apps |= map(if $m[.name] and $pm[$m[.name]] then
+           .url = ($pm[$m[.name]] + "/" + (if .name == "AIOStreams" then (.url | sub("^https?://[^/]+/"; "")) else "" end))
+         else . end)
        | .proxy = {domain: $d}' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
@@ -2229,6 +2352,11 @@ write_dashboard() {
   .settings select, .settings input[type=number] { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font-size:14px; }
   .settings .multi { display:flex; flex-direction:column; gap:2px; font-size:13px; }
   .settings .multi label { display:flex; gap:6px; margin:0; }
+  .settings .credrow { display:grid; grid-template-columns:minmax(110px,170px) 1fr auto; gap:6px; align-items:center; margin:4px 0; }
+  .settings .credrow code { font-size:11px; color:var(--muted); }
+  .settings table.subs { border-collapse:collapse; font-size:13px; }
+  .settings table.subs td { padding:2px 6px; }
+  .settings table.subs input[type=text] { width:110px; }
   #wdlog { font-size:13px; padding-left:18px; }
   .settings { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:16px; }
   .settings form { padding:4px 14px; }
@@ -2649,6 +2777,15 @@ let SMETA = null, SGROUP = null;
 const PRV = () => Object.fromEntries((SMETA.providers || []).map(p => [p.id, p]));
 function fieldValue(fd) {
   const f = $('sform'), el = f.elements[fd.key];
+  if (fd.type === 'provider') { const s = f.elements.__prov_sel.value; return s === '__other' ? f.elements.__prov_custom.value.trim() : s; }
+  if (fd.type === 'creds') {
+    if (currentProvider() === '__other' || !PRV()[currentProvider()]) return f.elements.__creds_kv.value.trim();
+    return [...f.querySelectorAll('input[data-cred]')].filter(i => i.value.trim()).map(i => `${i.dataset.cred}=${i.value.trim()}`).join(';');
+  }
+  if (fd.type === 'zone') return f.elements.__zone.value.trim().toLowerCase();
+  if (fd.type === 'subdomains') return [...f.querySelectorAll('tr[data-svc]')].map(r => {
+    const on = r.querySelector('input[type=checkbox]').checked, sub = r.querySelector('input[type=text]').value.trim().toLowerCase() || '@';
+    return `${r.dataset.svc}=${on ? sub : '-'}`; }).join(';');
   if (fd.type === 'bool') return String(el.checked);
   if (fd.type === 'multi') return [...f.querySelectorAll(`input[data-multi="${fd.key}"]:checked`)].map(i => i.value);
   if (fd.type === 'volumes') return el.value.split('\n').map(x => x.trim()).filter(Boolean);
@@ -2661,19 +2798,105 @@ function original(fd) {
 }
 function changed(fd) {
   const nv = fieldValue(fd), ov = original(fd);
-  if (fd.type === 'secret' || fd.type === 'kv') return nv !== '';
+  if (fd.type === 'secret' || fd.type === 'kv' || fd.type === 'creds') return nv !== '';
+  if (fd.type === 'subdomains') return nv !== subsString(ov || '');
   return JSON.stringify(nv) !== JSON.stringify(fd.type === 'bool' ? String(ov) : (ov ?? ''));
 }
 function markChanges() {
   SMETA.fields.forEach(fd => { const l = $('sform').querySelector(`label[data-key="${fd.key}"]`);
     if (l && !SMETA.locked.includes(fd.key)) l.classList.toggle('chg', changed(fd)); });
 }
-function providerHint() {
-  const sel = $('sform').elements.PROXY_DNS_PROVIDER, h = $('provhint'); if (!sel || !h) return;
-  const p = PRV()[sel.value];
-  h.textContent = p ? `Benötigt: ${p.vars.join(', ')}${p.hint ? ' – ' + p.hint : ''}${p.records ? '' : ' · A-Records selbst anlegen'}`
-                    : 'Anbieter-ID aus der Traefik/lego-Liste; Variablen laut deren Doku';
+// --- Proxy: Anbieter, Zugangsdaten, Stamm-Domain, Subdomains ---
+const SUB_DEFAULT = 'dashboard=@;seerr=seerr;emby=emby;jellyfin=jellyfin;radarr=radarr;sonarr=sonarr;prowlarr=prowlarr;whisparr=whisparr;nzbhydra=hydra;aiostreams=aio;infinidysk=dav';
+const SUB_LABEL = { dashboard: 'Dashboard', seerr: 'Seerr', emby: 'Emby', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr',
+  prowlarr: 'Prowlarr', whisparr: 'Whisparr', nzbhydra: 'NZBHydra2', aiostreams: 'AIOStreams', infinidysk: 'InfiniDysk' };
+function subsMap(str) { const m = {}; (SUB_DEFAULT + ';' + (str || '')).split(';').forEach(kv => { const [k, v] = kv.split('='); if (k && v) m[k] = v; }); return m; }
+function subsString(str) { const m = subsMap(str); return Object.keys(SUB_LABEL).map(k => `${k}=${m[k] || '-'}`).join(';'); }
+function currentProvider() { const f = $('sform'); return f.elements.__prov_sel ? f.elements.__prov_sel.value : ''; }
+function renderProvider(fd, v, locked) {
+  const w = document.createElement('span');
+  const sel = document.createElement('select'); sel.name = '__prov_sel'; sel.disabled = locked;
+  (SMETA.providers || []).forEach(p => { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; sel.appendChild(o); });
+  const oth = document.createElement('option'); oth.value = '__other'; oth.textContent = 'Anderer (Traefik/lego-ID) …'; sel.appendChild(oth);
+  const cust = document.createElement('input'); cust.type = 'text'; cust.name = '__prov_custom'; cust.placeholder = 'lego-ID, z. B. hostingde'; cust.disabled = locked;
+  const known = PRV()[v || 'desec']; sel.value = known ? (v || 'desec') : '__other'; cust.value = known ? '' : (v || '');
+  cust.hidden = sel.value !== '__other';
+  sel.onchange = () => { cust.hidden = sel.value !== '__other'; renderCredsInto(); markChanges(); };
+  cust.oninput = markChanges; w.appendChild(sel); w.appendChild(cust); return w;
 }
+function renderCreds(fd, v, locked) { const w = document.createElement('div'); w.id = 'credbox'; w.dataset.locked = locked ? '1' : ''; w._v = v; setTimeout(renderCredsInto); return w; }
+function renderCredsInto() {
+  const w = $('credbox'); if (!w) return; w.textContent = '';
+  const v = w._v || {}, locked = !!w.dataset.locked, p = PRV()[currentProvider()];
+  const isSet = k => (v.keys || []).includes(k);
+  if (!p) {
+    const ta = document.createElement('textarea'); ta.name = '__creds_kv'; ta.disabled = locked; ta.oninput = markChanges;
+    ta.placeholder = (v.set ? `gesetzt: ${v.keys.join(', ')} – leer = unverändert\n` : '') + 'VARIABLE=Wert, je Zeile (siehe doc.traefik.io → HTTPS → ACME → Providers)';
+    w.appendChild(ta); return;
+  }
+  const g = document.createElement('div'); g.className = 'help'; g.textContent = 'ℹ ' + p.guide; w.appendChild(g);
+  p.vars.forEach(x => {
+    const r = document.createElement('div'); r.className = 'credrow';
+    const l = document.createElement('span'); l.textContent = x.label; r.appendChild(l);
+    const i = document.createElement('input'); i.dataset.cred = x.var; i.disabled = locked; i.autocomplete = 'off';
+    i.type = /URL|ENDPOINT|REGION|CUSTOMER|USER|LOGIN|ACCESS_KEY_ID/.test(x.var) ? 'text' : 'password';
+    i.placeholder = isSet(x.var) ? '•••••• gesetzt – leer = unverändert' : 'nicht gesetzt'; i.oninput = markChanges; r.appendChild(i);
+    const n = document.createElement('code'); n.textContent = x.var; r.appendChild(n);
+    w.appendChild(r);
+  });
+  if (p.zones) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Zugang prüfen & Domains laden';
+    b.onclick = loadZones; const st = document.createElement('span'); st.id = 'zonestat'; st.className = 'help';
+    w.appendChild(b); w.appendChild(st);
+  }
+}
+async function loadZones() {
+  const creds = {}; $('sform').querySelectorAll('input[data-cred]').forEach(i => { if (i.value.trim()) creds[i.dataset.cred] = i.value.trim(); });
+  $('zonestat').textContent = ' prüfe …';
+  const r = await withAuth(() => api('POST', '/dns/zones', { provider: currentProvider(), creds }));
+  if (r && r.zones) {
+    const dl = $('zonelist'); dl.textContent = '';
+    r.zones.forEach(z => { const o = document.createElement('option'); o.value = z; dl.appendChild(o); });
+    $('zonestat').textContent = ` ✓ Zugang ok – ${r.zones.length} Domain(s): ${r.zones.join(', ')}`;
+    const zi = $('sform').elements.__zone; if (!zi.value && r.zones.length === 1) { zi.value = r.zones[0]; updateSubPreview(); markChanges(); }
+  } else $('zonestat').textContent = ' ✘ ' + ((r && r.error) || 'Fehler');
+}
+function renderZone(fd, v, locked) {
+  const w = document.createElement('span');
+  const i = document.createElement('input'); i.type = 'text'; i.name = '__zone'; i.value = v || ''; i.disabled = locked;
+  i.setAttribute('list', 'zonelist'); i.placeholder = 'example.de'; i.autocapitalize = 'none'; i.spellcheck = false;
+  i.oninput = () => { updateSubPreview(); markChanges(); };
+  const dl = document.createElement('datalist'); dl.id = 'zonelist';
+  w.appendChild(i); w.appendChild(dl); return w;
+}
+function renderSubs(fd, v, locked) {
+  const t = document.createElement('table'); t.className = 'subs'; const m = subsMap(v);
+  Object.keys(SUB_LABEL).forEach(k => {
+    const tr = document.createElement('tr'); tr.dataset.svc = k;
+    const on = document.createElement('input'); on.type = 'checkbox'; on.checked = m[k] && m[k] !== '-'; on.disabled = locked;
+    const sub = document.createElement('input'); sub.type = 'text'; sub.value = m[k] && m[k] !== '-' ? m[k] : ''; sub.disabled = locked;
+    sub.placeholder = k === 'dashboard' ? '@' : k; sub.autocapitalize = 'none'; sub.spellcheck = false;
+    const pv = document.createElement('td'); pv.className = 'help';
+    [on, sub].forEach(e => e.oninput = e.onchange = () => { updateSubPreview(); markChanges(); });
+    const c1 = document.createElement('td'); c1.appendChild(on); const c2 = document.createElement('td'); c2.textContent = SUB_LABEL[k];
+    const c3 = document.createElement('td'); c3.appendChild(sub);
+    tr.append(c1, c2, c3, pv); t.appendChild(tr);
+  });
+  const wrap = document.createElement('div'); wrap.appendChild(t);
+  const aw = document.createElement('div'); aw.id = 'apexwarn'; aw.className = 'warn'; wrap.appendChild(aw);
+  setTimeout(updateSubPreview); return wrap;
+}
+function updateSubPreview() {
+  const f = $('sform'); const dom = f.elements.__zone ? f.elements.__zone.value.trim() || 'example.de' : 'example.de';
+  const zones = [...($('zonelist') || { children: [] }).children].map(o => o.value);
+  const st = $('apexwarn');
+  if (st) st.textContent = zones.includes(dom) ? '⚠ ' + dom + ' ist die Haupt-Domain. Dienste mit „@“ bekämen sie selbst – vorhandene Einträge (z. B. deine Webseite) überschreibt das Script nicht, der Dienst wäre dann aber nicht erreichbar. Besser eine Subdomain als Stamm-Domain, z. B. media.' + dom : '';
+  f.querySelectorAll('tr[data-svc]').forEach(r => {
+    const on = r.querySelector('input[type=checkbox]').checked, sub = r.querySelector('input[type=text]').value.trim() || '@';
+    r.lastChild.textContent = on ? 'https://' + (sub === '@' ? dom : `${sub}.${dom}`) : 'aus';
+  });
+}
+function providerHint() {}
 function renderSettings() {
   const f = $('sform'); f.textContent = '';
   const groups = [...new Set(SMETA.fields.map(fd => fd.group))];
@@ -2688,10 +2911,11 @@ function renderSettings() {
     let inp;
     if (fd.type === 'bool') { inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = v === 'true'; }
     else if (fd.type === 'select') { inp = document.createElement('select');
-      fd.options.forEach(o => { const op = document.createElement('option'); op.value = op.textContent = o; inp.appendChild(op); }); inp.value = v || fd.options[0]; }
-    else if (fd.type === 'provider') { inp = document.createElement('input'); inp.type = 'text'; inp.value = v || 'desec'; inp.setAttribute('list', 'provlist');
-      const dl = document.createElement('datalist'); dl.id = 'provlist';
-      (SMETA.providers || []).forEach(p => { const op = document.createElement('option'); op.value = p.id; op.label = p.name; dl.appendChild(op); }); lab.appendChild(dl); }
+      fd.options.forEach(o => { const op = document.createElement('option'); op.value = o; op.textContent = (fd.optlabels || {})[o] || o; inp.appendChild(op); }); inp.value = v || fd.options[0]; }
+    else if (fd.type === 'provider') { inp = renderProvider(fd, v, locked); }
+    else if (fd.type === 'creds') { inp = renderCreds(fd, v, locked); }
+    else if (fd.type === 'zone') { inp = renderZone(fd, v, locked); }
+    else if (fd.type === 'subdomains') { inp = renderSubs(fd, v, locked); }
     else if (fd.type === 'multi') { inp = document.createElement('div'); inp.className = 'multi';
       const sel = (v || '').split('|');
       fd.options.forEach(o => { const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox';
@@ -2704,11 +2928,10 @@ function renderSettings() {
       inp.type = fd.type === 'secret' ? 'password' : (fd.type === 'int' || fd.type === 'port') ? 'number' : 'text';
       if (fd.type === 'secret') { inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; inp.autocomplete = 'off'; }
       else { inp.value = v ?? ''; inp.autocapitalize = 'none'; inp.spellcheck = false; } }
-    if (fd.type !== 'multi') { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
+    if (!['multi', 'provider', 'creds', 'zone', 'subdomains'].includes(fd.type)) { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
     lab.appendChild(inp);
     const help = document.createElement('span'); help.className = 'help';
     help.textContent = [fd.help, fd.effect ? '→ ' + fd.effect : ''].filter(Boolean).join('  ');
-    if (fd.key === 'PROXY_DNS_PROVIDER') help.id = 'provhint';
     lab.appendChild(help);
     if (fd.warn) { const w = document.createElement('span'); w.className = 'warn'; w.textContent = '⚠ ' + fd.warn; lab.appendChild(w); }
     if (locked) { const l = document.createElement('span'); l.className = 'lock'; l.textContent = 'in mediastack.conf festgelegt'; lab.appendChild(l); }
@@ -4776,7 +4999,7 @@ fi
 
 # ------------------------------ 9e. Proxy (Traefik) --------------------------
 if proxy_active; then
-  log "Proxy (Traefik, *.$PROXY_DOMAIN, DNS: $PROXY_DNS_PROVIDER)"
+  log "Proxy (Traefik, $PROXY_DOMAIN, $([[ $PROXY_CHALLENGE == tls ]] && echo TLS-ALPN-01 || echo "DNS-01 über $PROXY_DNS_PROVIDER"))"
   docker network inspect mediastack >/dev/null 2>&1 || docker network create mediastack >/dev/null
   PROXY_GW=$(docker network inspect mediastack -f '{{(index .IPAM.Config 0).Gateway}}')
   mkdir -p "$PROXY_DIR/dynamic"; chmod 700 "$PROXY_DIR"; touch "$PROXY_DIR/acme.json"; chmod 600 "$PROXY_DIR/acme.json"
@@ -4792,20 +5015,20 @@ entryPoints:
     http:
       middlewares: [lan-only@file]
       tls:
-        certResolver: dns
-        domains:
-          - main: "$PROXY_DOMAIN"
-            sans: ["*.$PROXY_DOMAIN"]
+        certResolver: le
+$( [[ $PROXY_CHALLENGE == dns ]] && printf '        domains:\n          - main: "%s"\n            sans: ["*.%s"]\n' "$PROXY_DOMAIN" "$PROXY_DOMAIN" || true )
 providers:
   file: { directory: /etc/traefik/dynamic, watch: true }
 certificatesResolvers:
-  dns:
+  le:
     acme:
 ${PROXY_ACME_EMAIL:+      email: "$PROXY_ACME_EMAIL"}
       storage: /data/acme.json
-      dnsChallenge:
-        provider: $PROXY_DNS_PROVIDER
-        resolvers: ["1.1.1.1:53", "9.9.9.9:53"]
+$( if [[ $PROXY_CHALLENGE == dns ]]; then
+     printf '      dnsChallenge:\n        provider: %s\n        resolvers: ["1.1.1.1:53", "9.9.9.9:53"]\n' "$PROXY_DNS_PROVIDER"
+   else
+     printf '      tlsChallenge: {}\n'
+   fi )
 log: { level: INFO }
 EOF
   {
@@ -4814,12 +5037,12 @@ EOF
     echo "    lan-only:"
     echo "      ipAllowList: { sourceRange: [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"127.0.0.0/8\"] }"
     echo "  routers:"
-    while IFS='|' read -r _h _t; do
-      echo "    $_h: { rule: \"Host(\`$_h.$PROXY_DOMAIN\`)\", entryPoints: [websecure], service: $_h, tls: {} }"
+    while IFS='|' read -r _d _t _h; do
+      echo "    $_d: { rule: \"Host(\`$_h\`)\", entryPoints: [websecure], service: $_d, tls: { certResolver: le } }"
     done < <(proxy_hosts "$PROXY_GW")
     echo "  services:"
-    while IFS='|' read -r _h _t; do
-      echo "    $_h: { loadBalancer: { servers: [ { url: \"$_t\" } ] } }"
+    while IFS='|' read -r _d _t _h; do
+      echo "    $_d: { loadBalancer: { servers: [ { url: \"$_t\" } ] } }"
     done < <(proxy_hosts "$PROXY_GW")
   } > "$PROXY_DIR/dynamic/mediastack.yml"
   # eigene LAN-IP (macvlan/ipvlan) oder Ports 80/443 auf dem Host
@@ -4839,11 +5062,13 @@ EOF
     -v "$PROXY_DIR/acme.json:/data/acme.json" "$IMG_TRAEFIK"
   # zusätzlich ans mediastack-Netz (Backends über das Gateway, Dashboard per Name)
   [[ -n $PROXY_IP ]] && { docker network connect mediastack mediastack-proxy 2>/dev/null || true; }
-  [[ $PROXY_DNS_RECORDS == true ]] && dns_records "$PROXY_LAN_IP"
-  log "  https://dashboard.$PROXY_DOMAIN · Zertifikat holt Traefik beim ersten Aufruf (docker logs mediastack-proxy)"
+  if [[ $PROXY_DNS_RECORDS == true && -n $(proxy_dns_env) ]]; then dns_records "$PROXY_LAN_IP"
+  elif [[ $PROXY_DNS_RECORDS == true ]]; then log "  A-Records: ohne Zugangsdaten des DNS-Anbieters bitte selbst anlegen → $PROXY_LAN_IP"; fi
+  [[ $PROXY_CHALLENGE == tls ]] && log "  TLS-ALPN-01: Port 443 aus dem Internet muss auf $PROXY_LAN_IP:443 zeigen"
+  log "  $(proxy_url dashboard) · Zertifikat holt Traefik beim ersten Aufruf (docker logs mediastack-proxy)"
 elif exists mediastack-proxy; then
   remove_ct mediastack-proxy
-  [[ $PROXY_ENABLED == true ]] && warn "Proxy: Domain und Zugangsdaten des DNS-Anbieters setzen (Dashboard → Einstellungen)"
+  [[ $PROXY_ENABLED == true ]] && warn "Proxy: Stamm-Domain und (bei DNS-01) Zugangsdaten des DNS-Anbieters setzen (Dashboard → Einstellungen)"
 fi
 
 # ------------------------------- 10. Dashboard -------------------------------
@@ -4872,7 +5097,7 @@ cat <<EOF
 
 ${c_b}════════════ Media-Stack bereit ════════════${c_0}
 $([[ $DASHBOARD_ENABLED == true ]] && echo "  Dashboard   http://$SERVER_IP:$P_DASHBOARD   ← alle Links + API-Keys")
-$(proxy_active && echo "  HTTPS       https://dashboard.$PROXY_DOMAIN  (Proxy ${PROXY_LAN_IP:-})")
+$(proxy_active && echo "  HTTPS       $(proxy_url dashboard)  (Proxy ${PROXY_LAN_IP:-})")
 $([[ $AIOSTREAMS_ENABLED == true ]] && echo "  AIOStreams  ${AIO_URL:-}/stremio/configure  (Install-Link im Dashboard)")
 $([[ $NZBHYDRA_ENABLED == true ]] && echo "  NZBHydra2   http://$SERVER_IP:$P_NZBHYDRA")
   Seerr       $SE        ← hier Filme/Serien anfragen
