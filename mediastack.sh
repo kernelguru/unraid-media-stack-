@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.3"
+SCRIPT_VERSION="4.3.4"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1622,7 +1622,7 @@ PYAGENT
   "group": "Proxy (HTTPS, nur LAN)",
   "label": "DNS-Resolver für DNS-01",
   "type": "resolvers",
-  "help": "leer = DNS deines Netzes und 60 s feste Wartezeit (wenn die Firewall DNS ins Internet blockt). Sonst z. B. 1.1.1.1:53,9.9.9.9:53 – Traefik prüft dann, ob der Eintrag sichtbar ist",
+  "help": "leer = DNS deines Netzes und 120 s feste Wartezeit (wenn die Firewall DNS ins Internet blockt). Sonst z. B. 1.1.1.1:53,9.9.9.9:53 – Traefik prüft dann, ob der Eintrag sichtbar ist",
   "effect": "Proxy wird neu angelegt"
  },
  {
@@ -5145,7 +5145,7 @@ $( if [[ $PROXY_CHALLENGE == dns ]]; then
      if [[ -n ${PROXY_DNS_RESOLVERS:-} ]]; then   # Sichtbarkeit über diese Resolver prüfen
        printf '        resolvers: [%s]\n' "$(sed 's/[^,]*/"&"/g; s/,/, /g' <<<"$PROXY_DNS_RESOLVERS")"
      else                                        # DNS des Netzes; Prüfung aus, fest warten (Firewall blockt oft DNS nach außen)
-       printf '        propagation:\n          disableChecks: true\n          delayBeforeChecks: 60s\n'
+       printf '        propagation:\n          disableChecks: true\n          delayBeforeChecks: 120s\n'
      fi
    else
      printf '      tlsChallenge: {}\n'
