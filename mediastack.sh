@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.1.2"
+SCRIPT_VERSION="4.1.3"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2123,7 +2123,10 @@ write_dashboard() {
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
   if [[ $AIOSTREAMS_ENABLED == true ]]; then
-    jq --arg u "${AIO_URL:-http://$SERVER_IP:$P_AIOSTREAMS}/stremio/configure" --arg i "$ICON/aiostreams.png" \
+    # mit angelegter Konfiguration direkt deren Einstellungsseite öffnen
+    _aio_cfg="stremio/configure"
+    [[ -n ${AIOSTREAMS_UUID:-} ]] && _aio_cfg="stremio/$AIOSTREAMS_UUID/$AIOSTREAMS_EPW/configure"
+    jq --arg u "${AIO_URL:-http://$SERVER_IP:$P_AIOSTREAMS}/$_aio_cfg" --arg i "$ICON/aiostreams.png" \
        --arg k "${AIOSTREAMS_MANIFEST:-}" \
        '.apps += [{name:"AIOStreams", desc:"Streams für Stremio / AIOStreams-App", url:$u, ping:$u, icon:$i,
                    key:$k, keyLabel:"Install-Link"}]' \
@@ -2134,7 +2137,7 @@ write_dashboard() {
     jq --arg d "$PROXY_DOMAIN" --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
        ({Seerr:"seerr", Radarr:"radarr", Sonarr:"sonarr", Prowlarr:"prowlarr", InfiniDysk:"infinidysk",
          Whisparr:"whisparr", NZBHydra2:"nzbhydra", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
-       | .apps |= map(if $m[.name] then .url = ("https://\($m[.name]).\($d)/" + (if .name == "AIOStreams" then "stremio/configure" else "" end)) else . end)
+       | .apps |= map(if $m[.name] then .url = ("https://\($m[.name]).\($d)/" + (if .name == "AIOStreams" then (.url | sub("^https?://[^/]+/"; "")) else "" end)) else . end)
        | .proxy = {domain: $d}' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
