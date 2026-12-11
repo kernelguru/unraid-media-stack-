@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.1.0"
+SCRIPT_VERSION="4.1.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1862,8 +1862,9 @@ proxy_hosts() {  # "sub|ziel" – Ziel über das Gateway des mediastack-Netzes (
   [[ $AIOSTREAMS_ENABLED == true ]] && echo "aiostreams|http://$gw:$P_AIOSTREAMS"
   return 0
 }
-proxy_url() {  # sub -> https-Adresse (oder leer)
-  proxy_active && echo "https://$1.$PROXY_DOMAIN"
+proxy_url() {  # sub -> https-Adresse (oder leer); immer Exit 0 (set -e)
+  if proxy_active; then echo "https://$1.$PROXY_DOMAIN"; fi
+  return 0
 }
 
 proxy_record_names() {  # volle Hostnamen
