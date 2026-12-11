@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.1.4"
+SCRIPT_VERSION="4.1.5"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1780,10 +1780,15 @@ a = c.setdefault("auth", {})
 a["authType"] = "FORM"
 for k in ("restrictAdmin", "restrictSearch", "restrictStats", "restrictDetailsDl", "restrictIndexerSelection"):
     a[k] = True
-# genau EIN Eintrag für den Admin (auch Altlasten mit anderer Schreibweise entfernen)
-users = [u for u in (a.get("users") or [])
-         if str(u.get("username", "")).strip().lower() != inp["user"].strip().lower()]
-users.append({"username": inp["user"], "password": "{noop}" + inp["pass"], "maySeeAdmin": True,
+# Hydra speichert Benutzernamen verschleiert ("{OBF}…") – unser Admin wird daher
+# über eine feste ID erkannt. Erster Lauf mit fester ID: frühere, vom Script
+# angelegte Admin-Duplikate (alle mit maySeeAdmin) entfernen.
+MS_ID = "6d656469-6173-7461-636b-61646d696e31"
+users = a.get("users") or []
+if not any(u.get("id") == MS_ID for u in users):
+    users = [u for u in users if not u.get("maySeeAdmin")]
+users = [u for u in users if u.get("id") != MS_ID]
+users.append({"id": MS_ID, "username": inp["user"], "password": "{noop}" + inp["pass"], "maySeeAdmin": True,
               "maySeeDetailsDl": True, "maySeeStats": True, "showIndexerSelection": True})
 a["users"] = users
 
@@ -1822,7 +1827,7 @@ hydra_sync() {  # [force] – nur bei Änderung: Hydra stoppen, nzbhydra.yml anp
      | sort_by(.name)' <<<"$idx" 2>/dev/null) || return 0
   [[ -f $f ]] || return 1
   sig=$(printf '%s|%s|%s|%s' "$desired" "${NZBHYDRA_API_KEY:-}" "$ADMIN_USER" "$ADMIN_PASS" | md5sum | cut -c1-12)
-  [[ ${1:-} != force && $(cat "$STATE_DIR/.hydra.sig" 2>/dev/null) == "$sig" ]] && return 0
+  [[ ${1:-} != force && $(cat "$STATE_DIR/.hydra.sig" 2>/dev/null) == "v2|$sig" ]] && return 0
   [[ -f $HYDRA_EDIT ]] || write_hydra_edit
   mkdir -p "$in"; chmod 700 "$in"
   jq -n --arg k "${NZBHYDRA_API_KEY:-}" --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --argjson i "$desired" \
@@ -1830,7 +1835,7 @@ hydra_sync() {  # [force] – nur bei Änderung: Hydra stoppen, nzbhydra.yml anp
   docker stop -t 30 nzbhydra2 >/dev/null 2>&1
   if docker run --rm -v "$APPDATA/nzbhydra2:/c" -v "$in:/in:ro" -v "$HYDRA_EDIT:/e.py:ro" "$IMG_AGENT" \
        sh -c 'pip install -q --root-user-action=ignore pyyaml >/dev/null 2>&1; python3 /e.py'; then
-    echo "$sig" > "$STATE_DIR/.hydra.sig"
+    echo "v2|$sig" > "$STATE_DIR/.hydra.sig"
     chown "$PUID:$PGID" "$f" 2>/dev/null || true
     logger -t mediastack "NZBHydra2: Indexer aus Prowlarr abgeglichen ($(jq length <<<"$desired"))"
   else
@@ -4709,7 +4714,8 @@ if [[ $NZBHYDRA_ENABLED == true ]]; then
     "${LSIO_ENV[@]}" -p $P_NZBHYDRA:5076 -v "$APPDATA/nzbhydra2:/config" "$IMG_NZBHYDRA"
   for _i in $(seq 1 60); do [[ -f $APPDATA/nzbhydra2/nzbhydra.yml ]] && break; sleep 3; done
   wait_http "http://127.0.0.1:$P_NZBHYDRA/" || warn "  NZBHydra2 antwortet nicht"
-  hydra_sync force && log "  Indexer aus Prowlarr übernommen, Login $ADMIN_USER" || warn "  Abgleich mit Prowlarr fehlgeschlagen"
+  # nur bei Änderung (Indexer, Key, Login) – sonst kein Hydra-Neustart bei jedem Update
+  hydra_sync && log "  Indexer aus Prowlarr abgeglichen, Login $ADMIN_USER" || warn "  Abgleich mit Prowlarr fehlgeschlagen"
   wait_http "http://127.0.0.1:$P_NZBHYDRA/" || true
 elif exists nzbhydra2; then
   remove_ct nzbhydra2
