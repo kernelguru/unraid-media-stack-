@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.0"
+SCRIPT_VERSION="4.3.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1023,10 +1023,17 @@ def proxy_status():
         pass
     # letzter ACME-Fehler aus dem Log
     try:
-        for line in reversed(docker_logs("mediastack-proxy").splitlines()):
+        for line in reversed(docker_logs("mediastack-proxy", 2000).splitlines()):
             if ("level=error" in line or " ERR " in line) and ("acme" in line.lower() or "certificate" in line.lower()):
-                m = re.search(r'error="([^"]{1,300})', line) or re.search(r'msg="([^"]{1,300})', line)
-                res["error"] = {"text": (m.group(1) if m else line[:300])}
+                m = re.search(r'error="((?:[^"\\]|\\.)*)"', line) or re.search(r'msg="((?:[^"\\]|\\.)*)"', line)
+                t = m.group(1).replace('\\"', '"') if m else line
+                # Kern der Meldung: Teil ab dem Anbieter-/Challenge-Fehler, z. B. "desec: … 401 … Invalid token"
+                k = re.search(r'(?:dns01|tls-alpn-01): (?:error presenting token \([^)]*\): )?(.*?)\]*$', t)
+                t = k.group(1) if k else t
+                d = re.search(r'"detail":\s*"([^"]+)"', t)
+                if d:
+                    t = re.sub(r'body:\s*\{.*', d.group(1), t)
+                res["error"] = {"text": t[:400]}
                 break
     except Exception:
         pass
@@ -2691,7 +2698,7 @@ function renderSystem(sys) {
       txt = `${s.running ? 'läuft' : 'gestoppt'} · ${s.ip} · ${s.challenge === 'tls' ? 'TLS-ALPN-01' : 'DNS-01 (' + s.provider + ')'}`;
       const ul = document.createElement('ul');
       if (!s.certs.length) { const li = document.createElement('li'); li.className = s.error ? 'error' : 'warning';
-        li.textContent = s.error ? 'Noch kein Zertifikat' : 'Noch kein Zertifikat – Traefik holt es beim ersten Aufruf'; ul.appendChild(li); }
+        li.textContent = s.error ? 'Noch kein Zertifikat' : s.challenge === 'tls' ? 'Noch kein Zertifikat – Traefik holt es beim ersten Aufruf' : 'Noch kein Zertifikat – Traefik holt es beim Start, DNS-01 braucht 1–3 Minuten'; ul.appendChild(li); }
       s.certs.forEach(x => { const li = document.createElement('li'); li.className = x.days < 14 ? 'warning' : '';
         li.textContent = `${x.names.join(', ')} · gültig bis ${new Date(x.expires * 1000).toLocaleDateString('de-DE')} (noch ${x.days} Tage)`; ul.appendChild(li); });
       el.appendChild(ul);
@@ -5127,7 +5134,11 @@ EOF
     echo "      ipAllowList: { sourceRange: [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"127.0.0.0/8\"] }"
     echo "  routers:"
     while IFS='|' read -r _d _t _h; do
-      echo "    $_d: { rule: \"Host(\`$_h\`)\", entryPoints: [websecure], service: $_d, tls: { certResolver: le } }"
+      if [[ $PROXY_CHALLENGE == dns ]]; then   # ein Wildcard-Zertifikat für alle statt eines je Dienst
+        echo "    $_d: { rule: \"Host(\`$_h\`)\", entryPoints: [websecure], service: $_d, tls: { certResolver: le, domains: [ { main: \"$PROXY_DOMAIN\", sans: [\"*.$PROXY_DOMAIN\"] } ] } }"
+      else
+        echo "    $_d: { rule: \"Host(\`$_h\`)\", entryPoints: [websecure], service: $_d, tls: { certResolver: le } }"
+      fi
     done < <(proxy_hosts "$PROXY_GW")
     echo "  services:"
     while IFS='|' read -r _d _t _h; do
