@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.1.3"
+SCRIPT_VERSION="4.1.4"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1773,12 +1773,16 @@ path = "/c/nzbhydra.yml"
 c = yaml.safe_load(open(path)) or {}
 
 c.setdefault("main", {})["apiKey"] = inp["apiKey"]
+# NZBs lädt Hydra selbst (über Prowlarr) und reicht sie weiter – AIOStreams sieht nur Hydra
+c.setdefault("searching", {})["nzbAccessType"] = "PROXY"
 
 a = c.setdefault("auth", {})
 a["authType"] = "FORM"
 for k in ("restrictAdmin", "restrictSearch", "restrictStats", "restrictDetailsDl", "restrictIndexerSelection"):
     a[k] = True
-users = [u for u in (a.get("users") or []) if u.get("username") != inp["user"]]
+# genau EIN Eintrag für den Admin (auch Altlasten mit anderer Schreibweise entfernen)
+users = [u for u in (a.get("users") or [])
+         if str(u.get("username", "")).strip().lower() != inp["user"].strip().lower()]
 users.append({"username": inp["user"], "password": "{noop}" + inp["pass"], "maySeeAdmin": True,
               "maySeeDetailsDl": True, "maySeeStats": True, "showIndexerSelection": True})
 a["users"] = users
