@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.1.1"
+SCRIPT_VERSION="4.1.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -4729,7 +4729,17 @@ if [[ $AIOSTREAMS_ENABLED == true ]]; then
   wait_http "http://127.0.0.1:$P_AIOSTREAMS/api/v1/status" || warn "  AIOStreams antwortet nicht – docker logs aiostreams"
   # Konfiguration einmalig per API anlegen: nzbDAV + NZBHydra2
   if [[ -z ${AIOSTREAMS_UUID:-} ]]; then
+    # Pflichtfelder wie die Standard-Konfiguration der AIOStreams-Oberfläche;
+    # deutsche Tonspur zuerst sortieren
     _cfg=$(jq -nc --argjson hy "$([[ $NZBHYDRA_ENABLED == true ]] && echo true || echo false)" '{
+      formatter: {id: "gdrive"},
+      preferredLanguages: ["German", "English"],
+      excludedQualities: ["CAM", "SCR", "TS", "TC"],
+      excludedVisualTags: ["3D"],
+      sortCriteria: {global: ([
+        "cached", "library", "language", "resolution", "quality", "streamExpressionScore", "regexPatterns",
+        "streamType", "visualTag", "audioTag", "audioChannel", "encode", "subtitle", "size"]
+        | map({key: ., direction: "desc"}))},
       services: [{id: "nzbdav", enabled: true, credentials: {}}],
       presets: (if $hy then [{type: "nzbhydra", instanceId: "hydra", enabled: true,
                                options: {name: "NZBHydra2", services: ["nzbdav"], mediaTypes: []}}] else [] end)}')
