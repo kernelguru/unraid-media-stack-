@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.2.0"
+SCRIPT_VERSION="4.3.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -656,13 +656,13 @@ write_status_json() {
 # Neuanlegen von Agent/Dashboard während eines Updates überleben.
 AGENT_APP="$STATE_DIR/agent-app"; AGENT_STATE="$STATE_DIR/agent"
 write_agent() {
-  mkdir -p "$AGENT_APP" "$AGENT_STATE" "$STATE_DIR/themes"; chmod 700 "$AGENT_APP" "$AGENT_STATE"
+  mkdir -p "$AGENT_APP" "$AGENT_STATE" "$STATE_DIR/themes" "$PROXY_DIR"; chmod 700 "$AGENT_APP" "$AGENT_STATE"
   cat > "$AGENT_APP/agent.py" <<'PYAGENT'
 #!/usr/bin/env python3
 # mediastack-agent: Aktionen fürs Dashboard (nur über das Dashboard-nginx, nur LAN).
 # Startet Script-Läufe in einem eigenen Job-Container (überlebt das Neuanlegen
 # von Agent/Dashboard) und startet Container über die Docker-API neu.
-import hmac, http.client, json, os, re, secrets, shlex, shutil, socket, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, hmac, http.client, json, os, re, ssl, tempfile, secrets, shlex, shutil, socket, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = json.load(open(os.environ.get("AGENT_CONF", "/app/agent.json")))
@@ -781,6 +781,21 @@ def notify_changes():
         if new:
             notify("Image-Updates", "Neue Images für: " + ", ".join(new) + " – Full-Update im Dashboard")
         n["images"] = upd
+    ps = proxy_status()
+    if ps:
+        state = "ok"
+        if not ps["certs"]:
+            state = "none" if not ps["error"] else "error:" + ps["error"]["text"][:80]
+        elif min(c["days"] for c in ps["certs"]) < 14:
+            state = "expiring"
+        if state != n.get("proxy") and n.get("proxy") is not None:
+            if state == "expiring":
+                notify("Zertifikat", f"läuft in {min(c['days'] for c in ps['certs'])} Tagen ab – Erneuerung klemmt?", 3)
+            elif state.startswith("error"):
+                notify("Zertifikat", "Abruf fehlgeschlagen: " + ps["error"]["text"], 3)
+            elif state == "ok":
+                notify("Zertifikat", "gültig für " + ", ".join(ps["certs"][0]["names"][:3]))
+        n["proxy"] = state
     j = job_state()
     if j["action"] and not j["running"] and j["rc"] is not None and n.get("job") != j["started"]:
         name = {"self-update": "Self-Update", "update": "Update", "full-update": "Full-Update",
@@ -970,6 +985,56 @@ def settings_restore(stamp):
     return 200, {"ok": True}
 
 
+def docker_logs(name, tail=300):
+    """stdout+stderr eines Containers (Docker-Multiplex-Format entpackt)."""
+    c = Docker()
+    c.request("GET", f"/containers/{name}/logs?stdout=1&stderr=1&tail={tail}")
+    r = c.getresponse(); raw = r.read(); c.close()
+    if r.status != 200:
+        return ""
+    out, i = [], 0
+    while i + 8 <= len(raw) and raw[i] in (0, 1, 2):
+        n = int.from_bytes(raw[i + 4:i + 8], "big"); out.append(raw[i + 8:i + 8 + n]); i += 8 + n
+    return (b"".join(out) if out else raw).decode(errors="replace")
+
+
+def proxy_status():
+    px = CONF.get("proxy")
+    if not px:
+        return None
+    st, info = docker("GET", "/containers/mediastack-proxy/json")
+    res = {"running": st == 200 and isinstance(info, dict) and info.get("State", {}).get("Running", False),
+           "started": (info or {}).get("State", {}).get("StartedAt") if st == 200 else None,
+           "domain": px["domain"], "challenge": px["challenge"], "provider": px["provider"], "ip": px["ip"],
+           "certs": [], "error": None}
+    # Zertifikate aus acme.json (Resolver "le")
+    try:
+        acme = json.load(open("/proxy/acme.json"))
+        for resolver in acme.values():
+            for crt in (resolver or {}).get("Certificates") or []:
+                pem = base64.b64decode(crt["certificate"])
+                with tempfile.NamedTemporaryFile(suffix=".pem") as f:
+                    f.write(pem.split(b"-----END CERTIFICATE-----")[0] + b"-----END CERTIFICATE-----\n"); f.flush()
+                    d = ssl._ssl._test_decode_cert(f.name)
+                exp = ssl.cert_time_to_seconds(d["notAfter"])
+                names = [v for k, v in d.get("subjectAltName", ()) if k == "DNS"] or [crt["domain"]["main"]]
+                res["certs"].append({"names": names, "expires": exp, "days": int((exp - time.time()) // 86400)})
+    except (OSError, ValueError, KeyError):
+        pass
+    # letzter ACME-Fehler aus dem Log
+    try:
+        for line in reversed(docker_logs("mediastack-proxy").splitlines()):
+            if ("level=error" in line or " ERR " in line) and ("acme" in line.lower() or "certificate" in line.lower()):
+                m = re.search(r'error="([^"]{1,300})', line) or re.search(r'msg="([^"]{1,300})', line)
+                res["error"] = {"text": (m.group(1) if m else line[:300])}
+                break
+    except Exception:
+        pass
+    if res["certs"]:          # ein Fehler vor dem letzten Zertifikat ist erledigt
+        res["error"] = res["error"] if not res["certs"] or min(c["days"] for c in res["certs"]) < 14 else None
+    return res
+
+
 def check_images():
     """Vergleicht je Container den lokalen Image-Digest mit der Registry (über den Docker-Daemon)."""
     items = []
@@ -1096,6 +1161,9 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/info":
             lv, rv = local_version(), remote_version()
             system = {}
+            ps = proxy_status()
+            if ps:
+                system["mediastack-proxy"] = ps
             for c in ("mediastack-themes", "mediastack-agent"):
                 st, info = docker("GET", f"/containers/{c}/json")
                 if st == 200 and isinstance(info, dict):
@@ -1207,7 +1275,9 @@ PYAGENT
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg st "$AGENT_STATE" --arg self "$SELF" \
         --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" --arg ght "${GITHUB_TOKEN:-}" \
         --arg gu "${GOTIFY_URL:-}" --arg gt "${GOTIFY_TOKEN:-}" --argjson gp "${GOTIFY_PRIORITY:-5}" \
-        --args '{user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
+        --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
+            --arg ip "${PROXY_IP:-$SERVER_IP}" '{domain:$d, challenge:$c, provider:$pv, ip:$ip}' || echo null)" \
+        --args '{proxy:$px, user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
                  repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
@@ -1834,7 +1904,7 @@ start_agent() {
     --network mediastack -e "AGENT_SIG=$sig" \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v "$AGENT_STATE:/state" -v "$AGENT_APP:/app:ro" -v "$SCRIPT_DIR:/script:ro" \
-    -v "$STATE_DIR/themes:/themes:ro" \
+    -v "$STATE_DIR/themes:/themes:ro" -v "$PROXY_DIR:/proxy:ro" \
     "$IMG_AGENT" python3 -u /app/agent.py
 }
 
@@ -2328,6 +2398,7 @@ write_dashboard() {
   .card .info { color:var(--muted); font-size:13px; }
   .card ul { margin:0; padding-left:18px; font-size:13px; }
   .card li.error { color:var(--bad); } .card li.warning { color:var(--accent); }
+  .dot.warn { background:var(--accent); }
   .acts { display:none; justify-content:flex-end; align-items:center; gap:8px; }
   .imgupd { font-size:12px; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:1px 8px; }
   body.agent .acts { display:flex; }
@@ -2582,6 +2653,8 @@ async function restart(a, b, label = '↻ Neu starten', ask = `${a.name} neu sta
 
 // ---- System-Karten (ohne Weboberfläche) ----------------------------------------
 const SYS = {
+  'mediastack-proxy':  { name: 'Proxy (Traefik)', desc: 'HTTPS für die Dienste, nur LAN',
+                         btn: '↻ Neu starten', ask: 'Proxy neu starten? (neuer Zertifikatsversuch)' },
   'mediastack-themes': { name: 'Theme-Musik', desc: 'theme.mp3 für Filme und Serien', icon: 'icons/music.svg',
                          btn: '♪ Jetzt scannen', ask: 'Theme-Scan jetzt starten?' },
   'mediastack-agent':  { name: 'Dashboard-Agent', desc: 'Aktionen, Versions- und Image-Check', icon: '',
@@ -2610,6 +2683,22 @@ function renderSystem(sys) {
     if (sm) txt = `Letzter Lauf ${ago(sm.t)} · ${sm.present + sm.new} Themes · ${sm.none} ohne Theme` +
                   (sm.error ? ` · ${sm.error} Fehler` : '') + (sm.missing ? ` · ${sm.missing} Ordner fehlen` : '');
     else if (s.started && s.running) txt = 'läuft seit ' + new Date(s.started).toLocaleString('de-DE');
+    if (c === 'mediastack-proxy') {
+      const min = s.certs.length ? Math.min(...s.certs.map(x => x.days)) : null;
+      const lvl = !s.running || (!s.certs.length && s.error) ? 'bad' : (!s.certs.length || min < 14) ? 'warn' : 'ok';
+      const dot = el.querySelector('.dot'); dot.className = 'dot ' + lvl;
+      dot.title = { ok: 'Zertifikat gültig', warn: 'kein/bald ablaufendes Zertifikat', bad: 'Fehler' }[lvl];
+      txt = `${s.running ? 'läuft' : 'gestoppt'} · ${s.ip} · ${s.challenge === 'tls' ? 'TLS-ALPN-01' : 'DNS-01 (' + s.provider + ')'}`;
+      const ul = document.createElement('ul');
+      if (!s.certs.length) { const li = document.createElement('li'); li.className = s.error ? 'error' : 'warning';
+        li.textContent = s.error ? 'Noch kein Zertifikat' : 'Noch kein Zertifikat – Traefik holt es beim ersten Aufruf'; ul.appendChild(li); }
+      s.certs.forEach(x => { const li = document.createElement('li'); li.className = x.days < 14 ? 'warning' : '';
+        li.textContent = `${x.names.join(', ')} · gültig bis ${new Date(x.expires * 1000).toLocaleDateString('de-DE')} (noch ${x.days} Tage)`; ul.appendChild(li); });
+      el.appendChild(ul);
+      if (s.error) { const d = document.createElement('details'); d.className = 'info';
+        const su = document.createElement('summary'); su.textContent = 'Letzter Fehler'; d.appendChild(su);
+        const pre = document.createElement('div'); pre.textContent = s.error.text; d.appendChild(pre); el.appendChild(d); }
+    }
     el.querySelector('.info').textContent = txt;
     if (sm) {
       const add = (label, rows) => {
