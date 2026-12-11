@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.2"
+SCRIPT_VERSION="4.3.3"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -191,6 +191,7 @@ PROXY_DNS_PROVIDER="desec"           # Traefik/lego-Anbieter: desec, cloudflare,
 PROXY_DNS_CREDS=""                   # Zugangsdaten des Anbieters: "VAR=Wert;VAR2=Wert2"
 DESEC_TOKEN=""                       # (älter) deSEC-Token, gilt wenn PROXY_DNS_CREDS leer
 PROXY_ACME_EMAIL=""                  # optional, für Let's Encrypt
+PROXY_DNS_RESOLVERS=""               # DNS-01: Resolver für die Sichtbarkeitsprüfung, z. B. "1.1.1.1:53,9.9.9.9:53"; leer = DNS des Netzes, feste Wartezeit
 PROXY_DNS_RECORDS=true               # A-Records der Hostnamen bei deSEC anlegen
 P_NZBHYDRA=5076
 P_AIOSTREAMS=3100
@@ -268,7 +269,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
               INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
-              PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RECORDS GOTIFY_URL 
+              PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
               P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
               JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES IMG_INFINIDYSK 
@@ -816,6 +817,7 @@ CHECK = {
     "domain": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
     "ip": r"^$|^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$",
     "text": r"^[A-Za-z0-9._-]{0,64}$",
+    "resolvers": r"^$|^[A-Za-z0-9.:\[\]-]{1,60}(,[A-Za-z0-9.:\[\]-]{1,60}){0,3}$",
     "label": r"^[^'\n\r|;$`\\]{0,80}$",
     "email": r"^$|^[^@\s']{1,100}@[^@\s']{1,100}$",
     "url": r"^$|^https?://[^\s'\"|;]{1,300}$",
@@ -1613,6 +1615,14 @@ PYAGENT
   "label": "E-Mail für Let’s Encrypt",
   "type": "email",
   "help": "optional",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_RESOLVERS",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "DNS-Resolver für DNS-01",
+  "type": "resolvers",
+  "help": "leer = DNS deines Netzes und 60 s feste Wartezeit (wenn die Firewall DNS ins Internet blockt). Sonst z. B. 1.1.1.1:53,9.9.9.9:53 – Traefik prüft dann, ob der Eintrag sichtbar ist",
   "effect": "Proxy wird neu angelegt"
  },
  {
@@ -5131,7 +5141,12 @@ certificatesResolvers:
 ${PROXY_ACME_EMAIL:+      email: "$PROXY_ACME_EMAIL"}
       storage: /data/acme.json
 $( if [[ $PROXY_CHALLENGE == dns ]]; then
-     printf '      dnsChallenge:\n        provider: %s\n        resolvers: ["1.1.1.1:53", "9.9.9.9:53"]\n' "$PROXY_DNS_PROVIDER"
+     printf '      dnsChallenge:\n        provider: %s\n' "$PROXY_DNS_PROVIDER"
+     if [[ -n ${PROXY_DNS_RESOLVERS:-} ]]; then   # Sichtbarkeit über diese Resolver prüfen
+       printf '        resolvers: [%s]\n' "$(sed 's/[^,]*/"&"/g; s/,/, /g' <<<"$PROXY_DNS_RESOLVERS")"
+     else                                        # DNS des Netzes; Prüfung aus, fest warten (Firewall blockt oft DNS nach außen)
+       printf '        propagation:\n          disableChecks: true\n          delayBeforeChecks: 60s\n'
+     fi
    else
      printf '      tlsChallenge: {}\n'
    fi )
@@ -5166,8 +5181,9 @@ EOF
   fi
   _pport=443; [[ -n $PROXY_IP ]] && _pport=""
   _penv=(); while IFS= read -r _e; do _penv+=(-e "$_e"); done < <(proxy_dns_env)
+  _pcfg=$(sha1sum "$PROXY_DIR/traefik.yml" | cut -c1-12)   # geänderte statische Konfig -> neu anlegen
   run_ct mediastack-proxy "$_pport" "$ICON/traefik.png" -- \
-    "${_pnet[@]}" "${_penv[@]}" -e "TZ=$TZ" \
+    "${_pnet[@]}" "${_penv[@]}" -e "TZ=$TZ" --label "mediastack.cfg=$_pcfg" \
     -v "$PROXY_DIR/traefik.yml:/etc/traefik/traefik.yml:ro" -v "$PROXY_DIR/dynamic:/etc/traefik/dynamic:ro" \
     -v "$PROXY_DIR/acme.json:/data/acme.json" "$IMG_TRAEFIK"
   # zusätzlich ans mediastack-Netz (Backends über das Gateway, Dashboard per Name)
@@ -5175,7 +5191,7 @@ EOF
   if [[ $PROXY_DNS_RECORDS == true && -n $(proxy_dns_env) ]]; then dns_records "$PROXY_LAN_IP"
   elif [[ $PROXY_DNS_RECORDS == true ]]; then log "  A-Records: ohne Zugangsdaten des DNS-Anbieters bitte selbst anlegen → $PROXY_LAN_IP"; fi
   [[ $PROXY_CHALLENGE == tls ]] && log "  TLS-ALPN-01: Port 443 aus dem Internet muss auf $PROXY_LAN_IP:443 zeigen"
-  log "  $(proxy_url dashboard) · Zertifikat holt Traefik beim ersten Aufruf (docker logs mediastack-proxy)"
+  log "  $(proxy_url dashboard) · Zertifikat: $([[ $PROXY_CHALLENGE == dns ]] && echo "holt Traefik beim Start (1–3 Min.)" || echo "holt Traefik beim ersten Aufruf") – Status im Dashboard"
 elif exists mediastack-proxy; then
   remove_ct mediastack-proxy
   [[ $PROXY_ENABLED == true ]] && warn "Proxy: Stamm-Domain und (bei DNS-01) Zugangsdaten des DNS-Anbieters setzen (Dashboard → Einstellungen)"
