@@ -15,6 +15,7 @@
 #    bash mediastack.sh status          -> Container-Status anzeigen
 #    bash mediastack.sh doctor [--yes]  -> rclone-Mount prüfen + reparieren
 #    bash mediastack.sh notify-test     -> Gotify-Testnachricht
+#    bash mediastack.sh conf-migrate    -> Werte aus mediastack.conf ins Dashboard übernehmen
 #    bash mediastack.sh mediaserver jellyfin|emby -> Mediaserver wechseln
 #    bash mediastack.sh watchdog pause|resume -> Mount-Überwachung pausieren
 #    bash mediastack.sh dashboard-status -> Status fürs Dashboard schreiben (läuft minütlich)
@@ -25,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.0.0"
+SCRIPT_VERSION="4.1.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -184,7 +185,9 @@ PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-0
 PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
 PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
 PROXY_NETWORK=""                     # Docker-Netz für PROXY_IP (leer: Unraid br0)
-DESEC_TOKEN=""                       # deSEC-API-Token (DNS-01 und A-Records)
+PROXY_DNS_PROVIDER="desec"           # Traefik/lego-Anbieter: desec, cloudflare, hetzner, ionos, netcup, pdns, …
+PROXY_DNS_CREDS=""                   # Zugangsdaten des Anbieters: "VAR=Wert;VAR2=Wert2"
+DESEC_TOKEN=""                       # (älter) deSEC-Token, gilt wenn PROXY_DNS_CREDS leer
 PROXY_ACME_EMAIL=""                  # optional, für Let's Encrypt
 PROXY_DNS_RECORDS=true               # A-Records der Hostnamen bei deSEC anlegen
 P_NZBHYDRA=5076
@@ -257,12 +260,21 @@ SECRETS="$STATE_DIR/secrets.env"
 # Werte aus der Weboberfläche (settings.env, vom Agent geschrieben). Was in der
 # mediastack.conf (nicht auskommentiert) steht, hat Vorrang und ist im Web gesperrt.
 SETTINGS_FILE="$STATE_DIR/agent/settings.env"
-SETTINGS_KEYS=(NZBHYDRA_ENABLED AIOSTREAMS_ENABLED PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK
-               DESEC_TOKEN PROXY_ACME_EMAIL PROXY_DNS_RECORDS THEME_MUSIC THEME_LOUDNESS
-               GOTIFY_URL GOTIFY_TOKEN GOTIFY_ARR WATCHDOG_IGNORE)
+SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET JELLYFIN_HWACCEL 
+              RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
+              GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
+              RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
+              INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED THEME_MUSIC THEME_SERIES 
+              THEME_MOVIES THEME_LOUDNESS PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
+              PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RECORDS GOTIFY_URL 
+              GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
+              P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
+              JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES IMG_INFINIDYSK 
+              IMG_JELLYFIN IMG_EMBY IMG_SEERR GITHUB_TOKEN DESEC_TOKEN)
+SETTINGS_ARRAYS=(TRASH_PROFILES JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES)   # in settings.env mit | getrennt
 CONF_LOCKED=()
 for _k in "${SETTINGS_KEYS[@]}"; do
-  [[ -f $SCRIPT_DIR/mediastack.conf ]] && grep -qE "^[[:space:]]*$_k=" "$SCRIPT_DIR/mediastack.conf" && CONF_LOCKED+=("$_k")
+  [[ -f $SCRIPT_DIR/mediastack.conf ]] && grep -qE "^[^#]*(^|[;[:space:]])$_k=" "$SCRIPT_DIR/mediastack.conf" && CONF_LOCKED+=("$_k")
 done
 if [[ -f $SETTINGS_FILE ]]; then
   while IFS= read -r _l; do
@@ -270,9 +282,15 @@ if [[ -f $SETTINGS_FILE ]]; then
     [[ $_l =~ ^([A-Z_]+)=(\'[^\']*\'|[A-Za-z0-9._:/@+-]*)$ ]] || continue
     _k=${BASH_REMATCH[1]}
     [[ " ${SETTINGS_KEYS[*]} " == *" $_k "* && " ${CONF_LOCKED[*]} " != *" $_k "* ]] || continue
-    eval "$_l"
+    if [[ " ${SETTINGS_ARRAYS[*]} " == *" $_k "* ]]; then
+      _v=${BASH_REMATCH[2]}; _v=${_v#\'}; _v=${_v%\'}
+      IFS='|' read -r -a "$_k" <<<"$_v"
+    else
+      eval "$_l"
+    fi
   done < "$SETTINGS_FILE"
 fi
+(( ${#TRASH_PROFILES[@]} )) || TRASH_PROFILES=(german-hd-bluray-web german-uhd-bluray-web)
 [[ -z $PROXY_NETWORK && $PLATFORM == unraid ]] && PROXY_NETWORK=br0
 RC_USER=${RC_USER:-rclone}; RC_PASS_CONF=${RC_PASS:-}
 # Mediaserver: mediastack.conf > gespeicherte Wahl > (Erstinstallation: Frage)
@@ -642,14 +660,16 @@ write_agent() {
 # mediastack-agent: Aktionen fürs Dashboard (nur über das Dashboard-nginx, nur LAN).
 # Startet Script-Läufe in einem eigenen Job-Container (überlebt das Neuanlegen
 # von Agent/Dashboard) und startet Container über die Docker-API neu.
-import hmac, http.client, json, os, re, secrets, shlex, socket, threading, time, urllib.parse, urllib.request
+import hmac, http.client, json, os, re, secrets, shlex, shutil, socket, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = json.load(open(os.environ.get("AGENT_CONF", "/app/agent.json")))
 STATE = "/state"                      # = CONF["state"] auf dem Host
 JOB = "mediastack-job"
 ACTIONS = {"self-update": ["self-update"], "update": ["update"], "full-update": ["full-update"],
-           "doctor": ["doctor", "--yes"]}
+           "doctor": ["doctor", "--yes"], "conf-migrate": ["conf-migrate"],
+           "mediaserver-jellyfin": ["mediaserver", "jellyfin", "--yes"],
+           "mediaserver-emby": ["mediaserver", "emby", "--yes"]}
 IMG_TTL = 6 * 3600
 images = {"t": 0, "items": [], "busy": False}
 TTL = 8 * 3600
@@ -772,16 +792,27 @@ def notify_changes():
 
 
 SETTINGS = "/state/settings.env"
+HISTORY = "/state/settings-history"
+SECRET_TYPES = ("secret", "kv")
 CHECK = {
     "bool": r"^(true|false)$",
     "domain": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
     "ip": r"^$|^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$",
     "text": r"^[A-Za-z0-9._-]{0,64}$",
+    "label": r"^[^'\n\r|;$`\\]{0,80}$",
     "email": r"^$|^[^@\s']{1,100}@[^@\s']{1,100}$",
-    "url": r"^$|^https?://[^\s'\"]{1,300}$",
-    "secret": r"^[^\s'\"\\]{0,300}$",
+    "url": r"^$|^https?://[^\s'\"|;]{1,300}$",
+    "secret": r"^[^\s'\"\\|;]{0,300}$",
     "loudness": r"^(off|-?\d{1,2}(\.\d)?)$",
     "words": r"^[a-z0-9 _-]{0,300}$",
+    "tz": r"^[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}$",
+    "lang": r"^[a-z]{2}$",
+    "country": r"^[A-Z]{2}$",
+    "size": r"^\d{1,6}[KMGT]?$",
+    "duration": r"^\d{1,5}(s|m|h|d|w)$",
+    "cron": r"^(@(hourly|daily|weekly|monthly)|([\d*/,-]+ ){4}[\d*/,-]+)$",
+    "provider": r"^[a-z0-9]{2,30}$",
+    "image": r"^[a-z0-9][a-z0-9._/:@-]{0,199}$",
 }
 
 
@@ -792,16 +823,24 @@ def settings_meta():
         return {"fields": [], "locked": [], "values": {}}
 
 
-def settings_read():
+def settings_read(path=SETTINGS):
     d = {}
     try:
-        for line in open(SETTINGS):
-            m = re.match(r"^([A-Z_]+)='([^']*)'$", line.strip())
+        for line in open(path):
+            m = re.match(r"^([A-Z_0-9]+)='([^']*)'$", line.strip())
             if m:
                 d[m[1]] = m[2]
     except OSError:
         pass
     return d
+
+
+def masked(f, v):
+    if f["type"] == "secret":
+        return {"set": bool(v)}
+    if f["type"] == "kv":
+        return {"set": bool(v), "keys": [x.split("=", 1)[0] for x in v.split(";") if x]}
+    return v
 
 
 def settings_get():
@@ -810,32 +849,93 @@ def settings_get():
     for f in meta.get("fields", []):
         k = f["key"]
         if k in saved and k not in meta.get("locked", []):
-            vals[k] = {"set": bool(saved[k])} if f["type"] == "secret" else saved[k]
+            vals[k] = masked(f, saved[k])
+    hist = sorted(os.listdir(HISTORY), reverse=True)[:5] if os.path.isdir(HISTORY) else []
     return {"fields": meta.get("fields", []), "locked": meta.get("locked", []), "values": vals,
-            "platform": meta.get("platform")}
+            "platform": meta.get("platform"), "providers": meta.get("providers", []),
+            "history": [h[:-4] for h in hist if h.endswith(".env")]}
+
+
+def validate(f, v):
+    """Gibt den zu speichernden String zurück oder wirft ValueError."""
+    t = f["type"]
+    if t in ("multi", "volumes"):
+        items = v if isinstance(v, list) else [x for x in str(v).replace("|", "\n").splitlines()]
+        items = [x.strip() for x in items if x.strip()]
+        for x in items:
+            if t == "multi" and x not in f.get("options", []):
+                raise ValueError
+            if t == "volumes" and not re.match(r"^/[^:'\s|;]+:/[^:'\s|;]+(:ro|:rw)?$", x):
+                raise ValueError
+        return "|".join(items)
+    v = str(v).strip()
+    if t == "select":
+        if v not in f.get("options", []):
+            raise ValueError
+        return v
+    if t in ("int", "port"):
+        lo, hi = (1, 65535) if t == "port" else (f.get("min", 0), f.get("max", 10**9))
+        if not re.match(r"^\d{1,6}$", v) or not lo <= int(v) <= hi:
+            raise ValueError
+        return v
+    if t == "kv":
+        parts = [x.strip() for x in v.replace(";", "\n").splitlines() if x.strip()]
+        for x in parts:
+            if not re.match(r"^[A-Z][A-Z0-9_]{1,60}=[^\s'\"\\|;]{1,300}$", x):
+                raise ValueError
+        return ";".join(parts)
+    if not re.match(CHECK[t], v):
+        raise ValueError
+    return v
+
+
+def write_settings(saved):
+    os.makedirs(HISTORY, exist_ok=True)
+    if os.path.exists(SETTINGS):       # alten Stand sichern, 5 behalten
+        shutil.copyfile(SETTINGS, os.path.join(HISTORY, time.strftime("%Y%m%d-%H%M%S") + ".env"))
+        for old in sorted(os.listdir(HISTORY))[:-5]:
+            os.remove(os.path.join(HISTORY, old))
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w") as fh:
+        for k, v in saved.items():
+            fh.write(f"{k}='{v}'\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SETTINGS)
 
 
 def settings_save(values):
+    """-> (code, antwort, aktion) ; aktion = Job, der danach laufen soll"""
     meta, saved = settings_meta(), settings_read()
     fields = {f["key"]: f for f in meta.get("fields", [])}
+    action = "update"
     for k, v in values.items():
         if k not in fields:
-            return 400, {"error": f"unbekannte Einstellung {k}"}
+            return 400, {"error": f"unbekannte Einstellung {k}"}, None
         if k in meta.get("locked", []):
-            return 400, {"error": f"{k} ist in mediastack.conf festgelegt"}
-        v = str(v).strip()
-        t = fields[k]["type"]
-        if t == "secret" and v == "":
-            continue                          # leer = unverändert
-        if not re.match(CHECK[t], v):
-            return 400, {"error": f"Ungültiger Wert für {fields[k]['label']}"}
-        saved[k] = v
-    tmp = SETTINGS + ".tmp"
-    with open(tmp, "w") as f:
-        for k, v in saved.items():
-            f.write(f"{k}='{v}'\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SETTINGS)
+            if k == "MEDIASERVER" and v == meta.get("values", {}).get(k):
+                continue
+            return 400, {"error": f"{fields[k]['label']} ist in mediastack.conf festgelegt"}, None
+        f = fields[k]
+        if f["type"] in SECRET_TYPES and str(v).strip() == "":
+            continue                                   # leer = unverändert
+        try:
+            val = validate(f, v)
+        except ValueError:
+            return 400, {"error": f"Ungültiger Wert für {f['label']}"}, None
+        if k == "MEDIASERVER":                         # kein Wert in settings.env, sondern Wechsel
+            if val != meta.get("values", {}).get("MEDIASERVER"):
+                action = "mediaserver-" + val
+            continue
+        saved[k] = val
+    write_settings(saved)
+    return 200, {"ok": True}, action
+
+
+def settings_restore(stamp):
+    f = os.path.join(HISTORY, stamp + ".env")
+    if not re.match(r"^\d{8}-\d{6}$", stamp) or not os.path.isfile(f):
+        return 404, {"error": "Stand nicht gefunden"}
+    write_settings(settings_read(f))
     return 200, {"ok": True}
 
 
@@ -1024,14 +1124,19 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/logout":
             with lock: sessions.pop(self.headers.get("X-Auth-Token", ""), None)
             return self.send(200, {"ok": True})
-        if p == "/api/settings":
-            vals = b.get("values")
-            if not isinstance(vals, dict):
-                return self.send(400, {"error": "ungültig"})
-            code, r = settings_save(vals)
+        if p in ("/api/settings", "/api/settings/restore"):
+            if job_state()["running"]:
+                return self.send(409, {"error": "Es läuft gerade eine Aktion – bitte warten."})
+            if p == "/api/settings":
+                vals = b.get("values")
+                if not isinstance(vals, dict):
+                    return self.send(400, {"error": "ungültig"})
+                code, r, action = settings_save(vals)
+            else:
+                (code, r), action = settings_restore(str(b.get("id", ""))), "update"
             if code == 200 and b.get("apply"):
-                jc, jr = start_job("update")
-                r["job"] = jc == 200
+                jc, jr = start_job(action)
+                r["job"] = action if jc == 200 else None
                 if jc != 200:
                     r["error"] = jr.get("error")
             return self.send(code, r)
@@ -1068,32 +1173,533 @@ PYAGENT
                  repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
-  # Einstellungsseite: Felder, gesperrte Schlüssel (mediastack.conf), aktuelle Werte
-  local _vals='{}' _k _v
+  # Einstellungsseite: Schema, DNS-Anbieter, gesperrte Schlüssel, aktuelle Werte
+  cat > "$AGENT_APP/settings-schema.json" <<'SCHEMA'
+[
+ {
+  "key": "TZ",
+  "group": "Allgemein",
+  "label": "Zeitzone",
+  "type": "tz",
+  "help": "z. B. Europe/Berlin",
+  "effect": "alle Container werden neu angelegt"
+ },
+ {
+  "key": "LANG_CODE",
+  "group": "Allgemein",
+  "label": "Sprache",
+  "type": "lang",
+  "help": "z. B. de – Metadaten-Sprache",
+  "effect": "Mediaserver-Einstellungen"
+ },
+ {
+  "key": "COUNTRY_CODE",
+  "group": "Allgemein",
+  "label": "Land",
+  "type": "country",
+  "help": "z. B. DE",
+  "effect": "Mediaserver-Einstellungen"
+ },
+ {
+  "key": "CAT_MOVIES",
+  "group": "Allgemein",
+  "label": "Kategorie Filme",
+  "type": "text",
+  "help": "Download-Kategorie in InfiniDysk",
+  "effect": "Radarr/InfiniDysk"
+ },
+ {
+  "key": "CAT_TV",
+  "group": "Allgemein",
+  "label": "Kategorie Serien",
+  "type": "text",
+  "help": "",
+  "effect": "Sonarr/InfiniDysk"
+ },
+ {
+  "key": "MEDIASERVER",
+  "group": "Mediaserver",
+  "label": "Mediaserver",
+  "type": "select",
+  "options": [
+   "jellyfin",
+   "emby"
+  ],
+  "warn": "Ein Wechsel entfernt den bisherigen Server-Container (Daten bleiben) und richtet Seerr NEU ein – Anfragen und Seerr-Benutzer gehen verloren.",
+  "effect": "Mediaserver-Wechsel, Seerr wird zurückgesetzt"
+ },
+ {
+  "key": "MEDIASERVER_HOST_NET",
+  "group": "Mediaserver",
+  "label": "Host-Netzwerk",
+  "type": "bool",
+  "help": "Auto-Erkennung der Apps im LAN, DLNA",
+  "effect": "Mediaserver wird neu angelegt"
+ },
+ {
+  "key": "JELLYFIN_HWACCEL",
+  "group": "Mediaserver",
+  "label": "Hardware-Beschleunigung",
+  "type": "select",
+  "options": [
+   "auto",
+   "none",
+   "qsv",
+   "vaapi",
+   "nvenc"
+  ],
+  "help": "Emby: Transcoding nur mit Premiere",
+  "effect": "Mediaserver wird neu angelegt"
+ },
+ {
+  "key": "RECYCLARR_ENABLED",
+  "group": "Qualität & TRaSH",
+  "label": "TRaSH-Profile per Recyclarr",
+  "type": "bool",
+  "effect": "Recyclarr gleicht ab"
+ },
+ {
+  "key": "TRASH_PROFILES",
+  "group": "Qualität & TRaSH",
+  "label": "Profile",
+  "type": "multi",
+  "options": [
+   "german-hd-bluray-web",
+   "german-hd-remux-web",
+   "german-uhd-bluray-web",
+   "german-uhd-bluray-web-alternative",
+   "german-uhd-remux-web",
+   "german-anime-hd-bluray-web"
+  ],
+  "help": "das erste ist das Haupt-Profil",
+  "effect": "Recyclarr gleicht ab"
+ },
+ {
+  "key": "TRASH_ANY_GERMAN",
+  "group": "Qualität & TRaSH",
+  "label": "Profil „[German] Any“",
+  "type": "bool",
+  "effect": "Recyclarr gleicht ab"
+ },
+ {
+  "key": "TRASH_GERMAN_ONLY",
+  "group": "Qualität & TRaSH",
+  "label": "Nur deutsche Releases",
+  "type": "bool",
+  "help": "Englisch/MULTi ohne Deutsch werden abgelehnt",
+  "effect": "Recyclarr gleicht ab"
+ },
+ {
+  "key": "GERMAN_ONLY_MIN_SCORE",
+  "group": "Qualität & TRaSH",
+  "label": "Mindestpunktzahl dafür",
+  "type": "int",
+  "min": 0,
+  "max": 100000,
+  "effect": "Recyclarr gleicht ab"
+ },
+ {
+  "key": "SEERR_USE_TRASH_PROFILE",
+  "group": "Qualität & TRaSH",
+  "label": "Seerr nutzt TRaSH-Profil",
+  "type": "bool",
+  "effect": "Seerr-Einstellungen"
+ },
+ {
+  "key": "SEERR_PROFILE",
+  "group": "Qualität & TRaSH",
+  "label": "Standard-Profil in Seerr",
+  "type": "label",
+  "help": "z. B. [German] HD Bluray + WEB",
+  "effect": "Seerr-Einstellungen"
+ },
+ {
+  "key": "RECYCLARR_SCHEDULE",
+  "group": "Qualität & TRaSH",
+  "label": "Abgleich-Zeitplan",
+  "type": "cron",
+  "help": "Cron-Syntax oder @daily/@weekly",
+  "effect": "Recyclarr wird neu angelegt"
+ },
+ {
+  "key": "RCLONE_CACHE_SIZE",
+  "group": "rclone & InfiniDysk",
+  "label": "Cache-Größe",
+  "type": "size",
+  "help": "z. B. 50G",
+  "effect": "rclone wird neu eingehängt"
+ },
+ {
+  "key": "RCLONE_CACHE_MAX_AGE",
+  "group": "rclone & InfiniDysk",
+  "label": "Cache-Alter",
+  "type": "duration",
+  "help": "z. B. 1w, 48h",
+  "effect": "rclone wird neu eingehängt"
+ },
+ {
+  "key": "RCLONE_READ_AHEAD",
+  "group": "rclone & InfiniDysk",
+  "label": "Read-Ahead",
+  "type": "size",
+  "help": "z. B. 512M",
+  "effect": "rclone wird neu eingehängt"
+ },
+ {
+  "key": "RCLONE_RC",
+  "group": "rclone & InfiniDysk",
+  "label": "Remote Control",
+  "type": "bool",
+  "effect": "rclone neu eingehängt, InfiniDysk neu angelegt"
+ },
+ {
+  "key": "RC_USER",
+  "group": "rclone & InfiniDysk",
+  "label": "RC-Benutzer",
+  "type": "text",
+  "help": "leer = rclone",
+  "effect": "rclone neu eingehängt"
+ },
+ {
+  "key": "RC_PASS",
+  "group": "rclone & InfiniDysk",
+  "label": "RC-Passwort",
+  "type": "secret",
+  "help": "leer lassen = unverändert",
+  "effect": "rclone neu eingehängt"
+ },
+ {
+  "key": "INFINIDYSK_ARR",
+  "group": "rclone & InfiniDysk",
+  "label": "Arr-Anbindung, Reparatur, Queue-Regeln",
+  "type": "bool",
+  "effect": "InfiniDysk wird neu angelegt"
+ },
+ {
+  "key": "NZBHYDRA_ENABLED",
+  "group": "Add-ons",
+  "label": "NZBHydra2",
+  "type": "bool",
+  "help": "Indexer automatisch aus Prowlarr",
+  "effect": "Container wird angelegt/entfernt"
+ },
+ {
+  "key": "AIOSTREAMS_ENABLED",
+  "group": "Add-ons",
+  "label": "AIOStreams",
+  "type": "bool",
+  "help": "Streams für Stremio / AIOStreams-App",
+  "effect": "Container wird angelegt/entfernt"
+ },
+ {
+  "key": "THEME_MUSIC",
+  "group": "Add-ons",
+  "label": "Theme-Musik",
+  "type": "bool",
+  "effect": "Container wird angelegt/entfernt"
+ },
+ {
+  "key": "THEME_SERIES",
+  "group": "Add-ons",
+  "label": "… für Serien",
+  "type": "bool",
+  "effect": "Theme-Job"
+ },
+ {
+  "key": "THEME_MOVIES",
+  "group": "Add-ons",
+  "label": "… für Filme (YouTube)",
+  "type": "bool",
+  "effect": "Theme-Job"
+ },
+ {
+  "key": "THEME_LOUDNESS",
+  "group": "Add-ons",
+  "label": "Theme-Lautheit (LUFS)",
+  "type": "loudness",
+  "help": "z. B. -20, off = unverändert",
+  "effect": "Themes werden neu angeglichen"
+ },
+ {
+  "key": "PROXY_ENABLED",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Proxy aktiv",
+  "type": "bool",
+  "help": "Traefik mit Wildcard-Zertifikat per DNS-01",
+  "effect": "Proxy wird angelegt/entfernt"
+ },
+ {
+  "key": "PROXY_DOMAIN",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Domain",
+  "type": "domain",
+  "help": "z. B. media.example.de → seerr.media.example.de",
+  "effect": "Proxy, Dashboard-Links"
+ },
+ {
+  "key": "PROXY_IP",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Eigene LAN-IP",
+  "type": "ip",
+  "help": "Unraid: Pflicht (Netz br0). Debian: leer = Ports 80/443",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_NETWORK",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Docker-Netz für die IP",
+  "type": "text",
+  "help": "leer = br0 (Unraid)",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_PROVIDER",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "DNS-Anbieter",
+  "type": "provider",
+  "help": "für das Zertifikat (DNS-01)",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_CREDS",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "Zugangsdaten",
+  "type": "kv",
+  "help": "je Zeile VARIABLE=Wert – leer lassen = unverändert",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_ACME_EMAIL",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "E-Mail für Let’s Encrypt",
+  "type": "email",
+  "help": "optional",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_RECORDS",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "A-Records automatisch anlegen",
+  "type": "bool",
+  "help": "nur deSEC und Cloudflare; Router: DNS-Rebind-Schutz beachten",
+  "effect": "DNS-Einträge"
+ },
+ {
+  "key": "GOTIFY_URL",
+  "group": "Benachrichtigungen",
+  "label": "Gotify-URL",
+  "type": "url",
+  "help": "leer = aus",
+  "effect": "Agent, Radarr/Sonarr"
+ },
+ {
+  "key": "GOTIFY_TOKEN",
+  "group": "Benachrichtigungen",
+  "label": "Gotify-App-Token",
+  "type": "secret",
+  "help": "leer lassen = unverändert",
+  "effect": "Agent, Radarr/Sonarr"
+ },
+ {
+  "key": "GOTIFY_PRIORITY",
+  "group": "Benachrichtigungen",
+  "label": "Priorität",
+  "type": "int",
+  "min": 0,
+  "max": 10,
+  "help": "Ausfälle bekommen +3",
+  "effect": "Agent"
+ },
+ {
+  "key": "GOTIFY_ARR",
+  "group": "Benachrichtigungen",
+  "label": "Radarr/Sonarr melden Downloads",
+  "type": "bool",
+  "effect": "Radarr/Sonarr"
+ },
+ {
+  "key": "WATCHDOG_ENABLED",
+  "group": "Watchdog",
+  "label": "Watchdog aktiv",
+  "type": "bool",
+  "help": "Mount, Container, Arr-Health alle 5 Min.",
+  "effect": "Zeitplan"
+ },
+ {
+  "key": "WATCHDOG_IGNORE",
+  "group": "Watchdog",
+  "label": "Ignorierte Container",
+  "type": "words",
+  "help": "mit Leerzeichen getrennt",
+  "effect": "Watchdog"
+ },
+ {
+  "key": "P_DASHBOARD",
+  "group": "Erweitert",
+  "label": "Port Dashboard",
+  "type": "port",
+  "warn": "Das Dashboard ist danach unter dem neuen Port erreichbar.",
+  "effect": "Dashboard wird neu angelegt"
+ },
+ {
+  "key": "P_SEERR",
+  "group": "Erweitert",
+  "label": "Port Seerr",
+  "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_JELLYFIN",
+  "group": "Erweitert",
+  "label": "Port Mediaserver",
+  "type": "port",
+  "help": "Host-Netzwerk nur mit 8096",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_RADARR",
+  "group": "Erweitert",
+  "label": "Port Radarr",
+  "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_SONARR",
+  "group": "Erweitert",
+  "label": "Port Sonarr",
+  "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_PROWLARR",
+  "group": "Erweitert",
+  "label": "Port Prowlarr",
+  "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_INFINIDYSK",
+  "group": "Erweitert",
+  "label": "Port InfiniDysk",
+  "type": "port",
+  "effect": "InfiniDysk neu, rclone neu eingehängt"
+ },
+ {
+  "key": "P_NZBHYDRA",
+  "group": "Erweitert",
+  "label": "Port NZBHydra2",
+  "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_AIOSTREAMS",
+  "group": "Erweitert",
+  "label": "Port AIOStreams",
+  "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "JELLYFIN_EXTRA_VOLUMES",
+  "group": "Erweitert",
+  "label": "Zusätzliche Volumes Mediaserver",
+  "type": "volumes",
+  "help": "je Zeile host:container[:ro]",
+  "effect": "Mediaserver wird neu angelegt"
+ },
+ {
+  "key": "RADARR_EXTRA_VOLUMES",
+  "group": "Erweitert",
+  "label": "Zusätzliche Volumes Radarr",
+  "type": "volumes",
+  "help": "je Zeile host:container[:ro]",
+  "effect": "Radarr wird neu angelegt"
+ },
+ {
+  "key": "SONARR_EXTRA_VOLUMES",
+  "group": "Erweitert",
+  "label": "Zusätzliche Volumes Sonarr",
+  "type": "volumes",
+  "help": "je Zeile host:container[:ro]",
+  "effect": "Sonarr wird neu angelegt"
+ },
+ {
+  "key": "IMG_INFINIDYSK",
+  "group": "Erweitert",
+  "label": "Image InfiniDysk",
+  "type": "image",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "IMG_JELLYFIN",
+  "group": "Erweitert",
+  "label": "Image Jellyfin",
+  "type": "image",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "IMG_EMBY",
+  "group": "Erweitert",
+  "label": "Image Emby",
+  "type": "image",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "IMG_SEERR",
+  "group": "Erweitert",
+  "label": "Image Seerr",
+  "type": "image",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "GITHUB_TOKEN",
+  "group": "Erweitert",
+  "label": "GitHub-Token (privates Repo)",
+  "type": "secret",
+  "help": "leer lassen = unverändert",
+  "effect": "Self-Update/Versionscheck"
+ }
+]
+SCHEMA
+  cat > "$AGENT_APP/dns-providers.json" <<'PROVIDERS'
+[
+ {"id":"desec","name":"deSEC","vars":["DESEC_TOKEN"],"records":true},
+ {"id":"cloudflare","name":"Cloudflare","vars":["CF_DNS_API_TOKEN"],"records":true},
+ {"id":"hetzner","name":"Hetzner","vars":["HETZNER_API_TOKEN"],"hint":"ältere Traefik-Versionen: HETZNER_API_KEY"},
+ {"id":"ionos","name":"IONOS","vars":["IONOS_API_KEY"]},
+ {"id":"netcup","name":"netcup","vars":["NETCUP_CUSTOMER_NUMBER","NETCUP_API_KEY","NETCUP_API_PASSWORD"]},
+ {"id":"pdns","name":"PowerDNS","vars":["PDNS_API_URL","PDNS_API_KEY"]},
+ {"id":"allinkl","name":"ALL-INKL","vars":["ALL_INKL_LOGIN","ALL_INKL_PASSWORD"]},
+ {"id":"inwx","name":"INWX","vars":["INWX_USERNAME","INWX_PASSWORD"]},
+ {"id":"ipv64","name":"IPv64","vars":["IPV64_API_KEY"]},
+ {"id":"duckdns","name":"Duck DNS","vars":["DUCKDNS_TOKEN"]},
+ {"id":"dynu","name":"Dynu","vars":["DYNU_API_KEY"]},
+ {"id":"gandiv5","name":"Gandi","vars":["GANDIV5_PERSONAL_ACCESS_TOKEN"]},
+ {"id":"ovh","name":"OVH","vars":["OVH_ENDPOINT","OVH_APPLICATION_KEY","OVH_APPLICATION_SECRET","OVH_CONSUMER_KEY"]},
+ {"id":"route53","name":"Amazon Route 53","vars":["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_REGION"]},
+ {"id":"digitalocean","name":"DigitalOcean","vars":["DO_AUTH_TOKEN"]},
+ {"id":"porkbun","name":"Porkbun","vars":["PORKBUN_API_KEY","PORKBUN_SECRET_API_KEY"]},
+ {"id":"namecheap","name":"Namecheap","vars":["NAMECHEAP_API_USER","NAMECHEAP_API_KEY"]}
+]
+PROVIDERS
+  local _vals='{}' _k _v _locked=("${CONF_LOCKED[@]}")
+  [[ -n $MS_FROM_CONF ]] && _locked+=(MEDIASERVER)
   for _k in "${SETTINGS_KEYS[@]}"; do
-    _v=${!_k:-}
+    if [[ " ${SETTINGS_ARRAYS[*]} " == *" $_k "* ]]; then
+      local -n _arr=$_k; _v=$(IFS='|'; echo "${_arr[*]}"); unset -n _arr
+    else _v=${!_k:-}; fi
     case $_k in
-      DESEC_TOKEN|GOTIFY_TOKEN) _vals=$(jq --arg k "$_k" --argjson s "$([[ -n $_v ]] && echo true || echo false)" '.[$k] = {set: $s}' <<<"$_vals") ;;
+      DESEC_TOKEN|GOTIFY_TOKEN|RC_PASS|GITHUB_TOKEN)
+        _vals=$(jq --arg k "$_k" --argjson s "$([[ -n $_v ]] && echo true || echo false)" '.[$k] = {set: $s}' <<<"$_vals") ;;
+      PROXY_DNS_CREDS)
+        _vals=$(jq --arg k "$_k" --arg v "$_v" '.[$k] = {set: ($v != ""), keys: [$v | split(";")[] | select(. != "") | split("=")[0]]}' <<<"$_vals") ;;
       *) _vals=$(jq --arg k "$_k" --arg v "$_v" '.[$k] = $v' <<<"$_vals") ;;
     esac
   done
-  jq -n --argjson vals "$_vals" --args '{locked: $ARGS.positional, values: $vals, platform: "'"$PLATFORM"'", fields: [
-    {key:"NZBHYDRA_ENABLED",  group:"Add-ons", label:"NZBHydra2", type:"bool", help:"Indexer automatisch aus Prowlarr"},
-    {key:"AIOSTREAMS_ENABLED",group:"Add-ons", label:"AIOStreams", type:"bool", help:"Streams für Stremio / AIOStreams-App über InfiniDysk (+ NZBHydra2)"},
-    {key:"THEME_MUSIC",       group:"Add-ons", label:"Theme-Musik", type:"bool", help:"theme.mp3 für Filme und Serien"},
-    {key:"PROXY_ENABLED",     group:"Proxy (HTTPS, nur LAN)", label:"Proxy aktiv", type:"bool", help:"Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC)"},
-    {key:"PROXY_DOMAIN",      group:"Proxy (HTTPS, nur LAN)", label:"Domain", type:"domain", help:"z. B. media.example.de → seerr.media.example.de"},
-    {key:"PROXY_IP",          group:"Proxy (HTTPS, nur LAN)", label:"Eigene LAN-IP", type:"ip", help:"Unraid: Pflicht (Netz br0). Debian: leer = Ports 80/443 des Servers"},
-    {key:"PROXY_NETWORK",     group:"Proxy (HTTPS, nur LAN)", label:"Docker-Netz für die IP", type:"text", help:"leer = br0 (Unraid)"},
-    {key:"DESEC_TOKEN",       group:"Proxy (HTTPS, nur LAN)", label:"deSEC-Token", type:"secret", help:"leer lassen = unverändert"},
-    {key:"PROXY_ACME_EMAIL",  group:"Proxy (HTTPS, nur LAN)", label:"E-Mail für Let’s Encrypt", type:"email", help:"optional"},
-    {key:"PROXY_DNS_RECORDS", group:"Proxy (HTTPS, nur LAN)", label:"A-Records bei deSEC anlegen", type:"bool", help:"Hostnamen → Proxy-IP (Router: DNS-Rebind-Schutz beachten)"},
-    {key:"GOTIFY_URL",        group:"Benachrichtigungen", label:"Gotify-URL", type:"url", help:"leer = aus"},
-    {key:"GOTIFY_TOKEN",      group:"Benachrichtigungen", label:"Gotify-App-Token", type:"secret", help:"leer lassen = unverändert"},
-    {key:"GOTIFY_ARR",        group:"Benachrichtigungen", label:"Radarr/Sonarr melden Downloads", type:"bool", help:""},
-    {key:"THEME_LOUDNESS",    group:"Sonstiges", label:"Theme-Lautheit (LUFS)", type:"loudness", help:"z. B. -20, off = unverändert"},
-    {key:"WATCHDOG_IGNORE",   group:"Sonstiges", label:"Watchdog ignoriert", type:"words", help:"Containernamen, mit Leerzeichen getrennt"}
-  ]}' "${CONF_LOCKED[@]}" > "$AGENT_APP/settings-meta.json"
+  _vals=$(jq --arg v "$MS_CT" '.MEDIASERVER = $v' <<<"$_vals")
+  jq -n --argjson vals "$_vals" --slurpfile f "$AGENT_APP/settings-schema.json" \
+        --slurpfile pv "$AGENT_APP/dns-providers.json" --arg plat "$PLATFORM" --args \
+     '{locked: $ARGS.positional, values: $vals, platform: $plat, fields: $f[0], providers: $pv[0]}' \
+     "${_locked[@]}" > "$AGENT_APP/settings-meta.json"
   chmod 600 "$AGENT_APP/settings-meta.json"
 
   # nginx: statische Seite + /api/ an den Agent – nur private Adressen.
@@ -1232,7 +1838,16 @@ hydra_sync() {  # [force] – nur bei Änderung: Hydra stoppen, nzbhydra.yml anp
 
 # ---- Proxy (Traefik, DNS-01 über deSEC) ----------------------------------------
 PROXY_DIR="$STATE_DIR/proxy"
-proxy_active() { [[ $PROXY_ENABLED == true && -n $PROXY_DOMAIN && -n $DESEC_TOKEN ]]; }
+# Zugangsdaten des DNS-Anbieters als Docker-Env (aus PROXY_DNS_CREDS, sonst DESEC_TOKEN)
+proxy_dns_env() {
+  local kv
+  IFS=';' read -r -a _creds <<<"${PROXY_DNS_CREDS:-}"
+  for kv in "${_creds[@]}"; do [[ $kv =~ ^[A-Z][A-Z0-9_]*=.+$ ]] && printf '%s\n' "$kv"; done
+  [[ $PROXY_DNS_PROVIDER == desec && ${PROXY_DNS_CREDS:-} != *DESEC_TOKEN=* && -n ${DESEC_TOKEN:-} ]] && echo "DESEC_TOKEN=$DESEC_TOKEN"
+  return 0
+}
+proxy_dns_var() { proxy_dns_env | sed -n "s/^$1=//p" | head -1; }
+proxy_active() { [[ $PROXY_ENABLED == true && -n $PROXY_DOMAIN && -n $(proxy_dns_env) ]]; }
 proxy_hosts() {  # "sub|ziel" – Ziel über das Gateway des mediastack-Netzes (= Host)
   local gw=$1
   echo "dashboard|http://dashboard:80"
@@ -1251,8 +1866,41 @@ proxy_url() {  # sub -> https-Adresse (oder leer)
   proxy_active && echo "https://$1.$PROXY_DOMAIN"
 }
 
+proxy_record_names() {  # volle Hostnamen
+  local h; while IFS='|' read -r h _; do echo "$h.$PROXY_DOMAIN"; done < <(proxy_hosts x)
+}
+
+dns_records() {  # ip – A-Records beim DNS-Anbieter (deSEC, Cloudflare)
+  case $PROXY_DNS_PROVIDER in
+    desec) desec_records "$1" ;;
+    cloudflare) cloudflare_records "$1" ;;
+    *) log "  A-Records für $PROXY_DNS_PROVIDER bitte selbst anlegen: *.$PROXY_DOMAIN → $1" ;;
+  esac
+}
+
+cloudflare_records() {  # ip
+  local ip=$1 tok zone="" zid="" z n id body
+  tok=$(proxy_dns_var CF_DNS_API_TOKEN); [[ -n $tok ]] || tok=$(proxy_dns_var CLOUDFLARE_DNS_API_TOKEN)
+  [[ -n $tok ]] || { warn "  Cloudflare: CF_DNS_API_TOKEN fehlt"; return 1; }
+  cf() { printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$tok" | curl -s -m 20 -H @- "$@"; }
+  while read -r z id; do
+    [[ $PROXY_DOMAIN == "$z" || $PROXY_DOMAIN == *".$z" ]] && (( ${#z} > ${#zone} )) && { zone=$z; zid=$id; }
+  done < <(cf "https://api.cloudflare.com/client/v4/zones?per_page=50" | jq -r '.result[]? | "\(.name) \(.id)"')
+  [[ -n $zid ]] || { warn "  Cloudflare: keine Zone passend zu $PROXY_DOMAIN (Token-Rechte: Zone.DNS Edit)"; return 1; }
+  local cnt=0
+  while read -r n; do
+    body=$(jq -nc --arg n "$n" --arg ip "$ip" '{type: "A", name: $n, content: $ip, ttl: 1, proxied: false}')
+    id=$(cf "https://api.cloudflare.com/client/v4/zones/$zid/dns_records?type=A&name=$n" | jq -r '.result[0].id // empty')
+    if [[ -n $id ]]; then cf -X PUT --data-binary "$body" "https://api.cloudflare.com/client/v4/zones/$zid/dns_records/$id" >/dev/null
+    else cf -X POST --data-binary "$body" "https://api.cloudflare.com/client/v4/zones/$zid/dns_records" >/dev/null; fi
+    cnt=$((cnt + 1))
+  done < <(proxy_record_names)
+  log "  Cloudflare: $cnt A-Records in $zone → $ip"
+}
+
 desec_records() {  # ip – A-Records der Hostnamen in der passenden deSEC-Zone setzen
-  local ip=$1 zones zone="" z sub body h
+  local ip=$1 zones zone="" z sub body h DESEC_TOKEN
+  DESEC_TOKEN=$(proxy_dns_var DESEC_TOKEN)
   zones=$(curl -s -m 15 -H "Authorization: Token $DESEC_TOKEN" https://desec.io/api/v1/domains/ | jq -r '.[].name' 2>/dev/null)
   for z in $zones; do   # längste passende Zone
     [[ $PROXY_DOMAIN == "$z" || $PROXY_DOMAIN == *".$z" ]] && (( ${#z} > ${#zone} )) && zone=$z
@@ -1534,7 +2182,6 @@ write_dashboard() {
   button { border:1px solid var(--line); background:transparent; color:var(--text); border-radius:8px; padding:4px 8px; font-size:13px; cursor:pointer; }
   button:hover { border-color:var(--accent); }
   footer { color:var(--muted); font-size:12px; margin-top:20px; text-align:center; }
-  [hidden] { display:none !important; }
   .ops { display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:var(--card); border:1px solid var(--line);
          border-radius:12px; padding:10px 14px; margin-bottom:16px; }
   .ops #ver { flex:1; min-width:160px; font-size:14px; }
@@ -1552,6 +2199,24 @@ write_dashboard() {
   .chead { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #262a33; font-size:14px; }
   .chead span { flex:1; } .chead button { color:#d1d5db; }
   .console pre { margin:0; padding:10px 12px; max-height:55vh; overflow:auto; font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap; word-break:break-word; }
+  [hidden] { display:none !important; }
+  nav.tabs { display:flex; gap:4px; align-items:center; border-bottom:1px solid var(--line); margin-bottom:16px; flex-wrap:wrap; }
+  nav.tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; padding:8px 12px; color:var(--muted); font-size:15px; }
+  nav.tabs button.on { color:var(--text); border-bottom-color:var(--accent); font-weight:600; }
+  nav.tabs .vers { margin-left:auto; font-size:13px; color:var(--muted); }
+  nav.tabs .vers.upd { color:var(--accent); font-weight:600; }
+  .needagent { display:none; }
+  body.agent .needagent { display:inline-block; }
+  .sgroups { display:flex; gap:6px; flex-wrap:wrap; padding:10px 14px 0; }
+  .sgroups button.on { border-color:var(--accent); color:var(--accent); }
+  .settings .warn { grid-column:2; color:var(--bad); font-size:12px; }
+  .settings .chg { background:rgba(255,180,0,.08); border-radius:6px; }
+  .settings .chead .note { flex:0 1 auto; font-size:12px; color:var(--muted); }
+  .settings textarea { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:13px ui-monospace,Menlo,monospace; min-height:54px; }
+  .settings select, .settings input[type=number] { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font-size:14px; }
+  .settings .multi { display:flex; flex-direction:column; gap:2px; font-size:13px; }
+  .settings .multi label { display:flex; gap:6px; margin:0; }
+  #wdlog { font-size:13px; padding-left:18px; }
   .settings { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:16px; }
   .settings form { padding:4px 14px; }
   .settings fieldset { border:0; border-top:1px solid var(--line); padding:10px 0; margin:0; }
@@ -1575,26 +2240,13 @@ write_dashboard() {
     <h1>Media-Stack</h1>
     <span class="meta" id="meta"></span>
   </header>
-  <div class="ops" id="ops" hidden>
-    <span id="ver">Script-Version wird geprüft …</span>
-    <button data-act="self-update" title="Script von GitHub holen, danach Update">Self-Update</button>
-    <button data-act="update" title="Geänderte Einstellungen übernehmen (ohne Image-Download)">Update</button>
-    <button data-act="full-update" title="Alle Images neu laden, Container mit neuem Image neu anlegen">Full-Update</button>
-    <button data-act="doctor" title="rclone-Mount prüfen und automatisch reparieren">Doctor</button>
-    <button id="showlog" hidden>Ausgabe</button>
-    <button id="opensettings">⚙ Einstellungen</button>
-    <button id="logout" hidden>Abmelden</button>
-  </div>
-  <div class="settings" id="settings" hidden>
-    <div class="chead"><span>Einstellungen</span><button id="sclose">Schließen</button></div>
-    <form id="sform"></form>
-    <div class="srow"><span class="err" id="serr"></span>
-      <button id="ssave" class="primary">Speichern &amp; anwenden</button></div>
-  </div>
-  <div class="console" id="console" hidden>
-    <div class="chead"><span id="ctitle"></span><button id="cclose">Schließen</button></div>
-    <pre id="clog"></pre>
-  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="on">Übersicht</button>
+    <button data-tab="system">System</button>
+    <button data-tab="log" class="needagent">Protokoll</button>
+    <button data-tab="settings" class="needagent">Einstellungen</button>
+    <span class="vers" id="ver"></span>
+  </nav>
   <dialog id="login">
     <form method="dialog" id="lform">
       <b>Anmelden</b><div class="desc" style="margin:4px 0 12px">Admin-Login der Apps</div>
@@ -1604,10 +2256,47 @@ write_dashboard() {
       <div class="row"><button value="cancel" formnovalidate>Abbrechen</button><button class="primary" id="lok" value="ok">Anmelden</button></div>
     </form>
   </dialog>
-  <div class="mount"><span class="dot" id="mdot"></span><span id="mtext">rclone-Mount: Status wird geladen …</span></div>
-  <div class="grid" id="grid"></div>
-  <h2 class="sys" id="systitle" hidden>System</h2>
-  <div class="grid" id="sysgrid"><div class="card" id="wdcard" hidden></div></div>
+
+  <section class="tab" id="tab-overview">
+    <div class="mount"><span class="dot" id="mdot"></span><span id="mtext">rclone-Mount: Status wird geladen …</span></div>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <section class="tab" id="tab-system" hidden>
+    <div class="ops" id="ops" hidden>
+      <span id="opsinfo">Aktionen</span>
+      <button data-act="self-update" title="Script von GitHub holen, danach Update">Self-Update</button>
+      <button data-act="update" title="Geänderte Einstellungen übernehmen (ohne Image-Download)">Update</button>
+      <button data-act="full-update" title="Alle Images neu laden, Container mit neuem Image neu anlegen">Full-Update</button>
+      <button data-act="doctor" title="rclone-Mount prüfen und automatisch reparieren">Doctor</button>
+      <button id="logout" hidden>Abmelden</button>
+    </div>
+    <h2 class="sys" id="systitle" hidden>System</h2>
+    <div class="grid" id="sysgrid"><div class="card" id="wdcard" hidden></div></div>
+  </section>
+
+  <section class="tab" id="tab-log" hidden>
+    <div class="console" id="console">
+      <div class="chead"><span id="ctitle">Noch keine Aktion gelaufen</span><button id="creload">Neu laden</button></div>
+      <pre id="clog"></pre>
+    </div>
+    <div class="card"><div class="name">Watchdog – letzte Eingriffe</div><ul id="wdlog"></ul></div>
+  </section>
+
+  <section class="tab" id="tab-settings" hidden>
+    <div class="settings" id="settings">
+      <div class="chead"><span>Einstellungen</span><span class="note" id="snote"></span></div>
+      <div class="sgroups" id="sgroups"></div>
+      <form id="sform"></form>
+      <div class="srow">
+        <span class="err" id="serr"></span>
+        <button id="shist" type="button">Verlauf</button>
+        <button id="smigrate" type="button" hidden>Aus mediastack.conf übernehmen</button>
+        <button id="ssave" class="primary" type="button">Prüfen &amp; anwenden</button>
+      </div>
+    </div>
+  </section>
+
   <footer id="foot">Status wird vom Server jede Minute geprüft</footer>
 </main>
 <script>
@@ -1694,7 +2383,9 @@ let token = null;
 try { token = sessionStorage.getItem('mstok'); } catch {}
 const $ = id => document.getElementById(id);
 const strip = t => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
-const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor' };
+const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor',
+                'conf-migrate': 'Übernahme aus mediastack.conf', 'mediaserver-emby': 'Wechsel zu Emby',
+                'mediaserver-jellyfin': 'Wechsel zu Jellyfin' };
 
 function setToken(t) {
   token = t;
@@ -1803,10 +2494,10 @@ let polling = false;
 function busy(on) { document.querySelectorAll('[data-act]').forEach(b => b.disabled = on); }
 
 async function follow(action) {
-  if (polling) { $('console').hidden = false; return; }
+  if (polling) { showTab('log'); return; }
   polling = true; busy(true);
   const pre = $('clog'), title = $('ctitle');
-  $('console').hidden = false; pre.textContent = ''; title.textContent = `${NAMES[action] || action} läuft …`;
+  showTab('log'); pre.textContent = ''; title.textContent = `${NAMES[action] || action} läuft …`;
   let off = 0, done = 0, lost = 0;
   while (polling) {
     try {
@@ -1856,15 +2547,15 @@ async function info() {
   if (r.status !== 200) return;              // kein Agent (z. B. über Reverse Proxy) -> keine Knöpfe
   document.body.classList.add('agent'); $('ops').hidden = false; $('logout').hidden = !token;
   const v = $('ver');
-  if (r.update) { v.className = 'upd'; v.textContent = `Update verfügbar: ${r.local} → ${r.remote}`; }
-  else { v.className = ''; v.textContent = `Script ${r.local || '?'}` + (r.remote ? ' · aktuell' : ' · GitHub nicht erreichbar'); }
+  if (r.update) { v.className = 'vers upd'; v.textContent = `Update verfügbar: ${r.local} → ${r.remote}`; }
+  else { v.className = 'vers'; v.textContent = `Script ${r.local || '?'}` + (r.remote ? ' · aktuell' : ' · GitHub nicht erreichbar'); }
   renderSystem(r.system);
   // Image-Updates
   const im = r.images || {}, upd = (im.items || []).filter(i => i.update);
   document.querySelectorAll('.imgupd').forEach(e => e.remove());
   if (im.checked) {
     v.textContent += upd.length ? ` · ${upd.length} Image-Update${upd.length > 1 ? 's' : ''}` : ' · Images aktuell';
-    if (upd.length) v.className = 'upd';
+    if (upd.length) v.className = 'vers upd';
     v.title = 'Images geprüft: ' + new Date(im.checked * 1000).toLocaleString('de-DE') +
               (upd.length ? '\nNeu: ' + upd.map(i => i.container).join(', ') : '');
     upd.forEach(i => {
@@ -1873,8 +2564,9 @@ async function info() {
     });
   } else if (im.busy) v.textContent += ' · Images werden geprüft …';
   const j = r.job || {};
-  $('showlog').hidden = !(j.action);
   if (j.running && !polling && token) follow(j.action);
+  if (!window.__tabInit) { window.__tabInit = true; const t = location.hash.slice(1);
+    if (['system', 'log', 'settings'].includes(t)) showTab(t, false); }
   else if (j.running) { busy(true); v.textContent += ` · ${NAMES[j.action] || j.action} läuft`; }
 }
 
@@ -1905,54 +2597,158 @@ async function renderWatchdog() {
 renderWatchdog();
 setInterval(renderWatchdog, 60000);
 
-// ---- Einstellungen (nur mit Login) -------------------------------------------
-let SMETA = null;
-async function openSettings() {
+// ---- Reiter -------------------------------------------------------------------
+const TAB_LOGIN = { log: true, settings: true };
+async function showTab(name, push = true) {
+  if (TAB_LOGIN[name] && !token && !(await login())) return;
+  document.querySelectorAll('nav.tabs button[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('section.tab').forEach(t => t.hidden = t.id !== 'tab-' + name);
+  if (push) history.replaceState(null, '', '#' + name);
+  if (name === 'settings') loadSettings();
+  if (name === 'log') { loadLog(); renderWdLog(); }
+}
+document.querySelectorAll('nav.tabs button[data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+async function loadLog() {
+  if (polling) return;
+  try {
+    const r = await api('GET', '/log?offset=0');
+    if (r.status !== 200) return;
+    $('clog').textContent = strip(r.data || '');
+    const j = r.job || {};
+    $('ctitle').textContent = !j.action ? 'Noch keine Aktion gelaufen'
+      : j.running ? `${NAMES[j.action] || j.action} läuft …`
+      : `${NAMES[j.action] || j.action} – ${j.rc === 0 ? 'fertig ✓' : 'beendet mit Fehler (Exit ' + j.rc + ')'}`;
+    if (j.running) follow(j.action);
+  } catch {}
+}
+$('creload').onclick = loadLog;
+async function renderWdLog() {
+  let w; try { w = await (await fetch('watchdog.json', { cache: 'no-store' })).json(); } catch { return; }
+  const ul = $('wdlog'); ul.textContent = '';
+  (w.actions || []).forEach(a => { const li = document.createElement('li');
+    li.textContent = new Date(a.t * 1000).toLocaleString('de-DE') + ' – ' + a.msg; ul.appendChild(li); });
+  if (!(w.actions || []).length) { const li = document.createElement('li'); li.textContent = 'Keine Eingriffe'; ul.appendChild(li); }
+}
+
+// ---- Einstellungen ------------------------------------------------------------
+let SMETA = null, SGROUP = null;
+const PRV = () => Object.fromEntries((SMETA.providers || []).map(p => [p.id, p]));
+function fieldValue(fd) {
+  const f = $('sform'), el = f.elements[fd.key];
+  if (fd.type === 'bool') return String(el.checked);
+  if (fd.type === 'multi') return [...f.querySelectorAll(`input[data-multi="${fd.key}"]:checked`)].map(i => i.value);
+  if (fd.type === 'volumes') return el.value.split('\n').map(x => x.trim()).filter(Boolean);
+  return el.value.trim();
+}
+function original(fd) {
+  const v = SMETA.values[fd.key];
+  if (fd.type === 'multi' || fd.type === 'volumes') return (v || '').split('|').filter(Boolean);
+  return v;
+}
+function changed(fd) {
+  const nv = fieldValue(fd), ov = original(fd);
+  if (fd.type === 'secret' || fd.type === 'kv') return nv !== '';
+  return JSON.stringify(nv) !== JSON.stringify(fd.type === 'bool' ? String(ov) : (ov ?? ''));
+}
+function markChanges() {
+  SMETA.fields.forEach(fd => { const l = $('sform').querySelector(`label[data-key="${fd.key}"]`);
+    if (l && !SMETA.locked.includes(fd.key)) l.classList.toggle('chg', changed(fd)); });
+}
+function providerHint() {
+  const sel = $('sform').elements.PROXY_DNS_PROVIDER, h = $('provhint'); if (!sel || !h) return;
+  const p = PRV()[sel.value];
+  h.textContent = p ? `Benötigt: ${p.vars.join(', ')}${p.hint ? ' – ' + p.hint : ''}${p.records ? '' : ' · A-Records selbst anlegen'}`
+                    : 'Anbieter-ID aus der Traefik/lego-Liste; Variablen laut deren Doku';
+}
+function renderSettings() {
+  const f = $('sform'); f.textContent = '';
+  const groups = [...new Set(SMETA.fields.map(fd => fd.group))];
+  if (!SGROUP || !groups.includes(SGROUP)) SGROUP = groups[0];
+  const g = $('sgroups'); g.textContent = '';
+  groups.forEach(name => { const b = document.createElement('button'); b.type = 'button'; b.textContent = name;
+    b.className = name === SGROUP ? 'on' : ''; b.onclick = () => { SGROUP = name; renderSettings(); }; g.appendChild(b); });
+  SMETA.fields.forEach(fd => {
+    const lab = document.createElement('label'); lab.dataset.key = fd.key; lab.hidden = fd.group !== SGROUP;
+    const sp = document.createElement('span'); sp.textContent = fd.label; lab.appendChild(sp);
+    const v = SMETA.values[fd.key], locked = SMETA.locked.includes(fd.key);
+    let inp;
+    if (fd.type === 'bool') { inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = v === 'true'; }
+    else if (fd.type === 'select') { inp = document.createElement('select');
+      fd.options.forEach(o => { const op = document.createElement('option'); op.value = op.textContent = o; inp.appendChild(op); }); inp.value = v || fd.options[0]; }
+    else if (fd.type === 'provider') { inp = document.createElement('input'); inp.type = 'text'; inp.value = v || 'desec'; inp.setAttribute('list', 'provlist');
+      const dl = document.createElement('datalist'); dl.id = 'provlist';
+      (SMETA.providers || []).forEach(p => { const op = document.createElement('option'); op.value = p.id; op.label = p.name; dl.appendChild(op); }); lab.appendChild(dl); }
+    else if (fd.type === 'multi') { inp = document.createElement('div'); inp.className = 'multi';
+      const sel = (v || '').split('|');
+      fd.options.forEach(o => { const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox';
+        c.value = o; c.dataset.multi = fd.key; c.checked = sel.includes(o); c.disabled = locked; c.onchange = markChanges;
+        l.appendChild(c); l.appendChild(document.createTextNode(o)); inp.appendChild(l); }); }
+    else if (fd.type === 'volumes' || fd.type === 'kv') { inp = document.createElement('textarea');
+      if (fd.type === 'volumes') inp.value = (v || '').split('|').filter(Boolean).join('\n');
+      else inp.placeholder = v && v.set ? `gesetzt: ${v.keys.join(', ')} – leer lassen = unverändert` : 'VARIABLE=Wert (je Zeile)'; }
+    else { inp = document.createElement('input');
+      inp.type = fd.type === 'secret' ? 'password' : (fd.type === 'int' || fd.type === 'port') ? 'number' : 'text';
+      if (fd.type === 'secret') { inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; inp.autocomplete = 'off'; }
+      else { inp.value = v ?? ''; inp.autocapitalize = 'none'; inp.spellcheck = false; } }
+    if (fd.type !== 'multi') { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
+    lab.appendChild(inp);
+    const help = document.createElement('span'); help.className = 'help';
+    help.textContent = [fd.help, fd.effect ? '→ ' + fd.effect : ''].filter(Boolean).join('  ');
+    if (fd.key === 'PROXY_DNS_PROVIDER') help.id = 'provhint';
+    lab.appendChild(help);
+    if (fd.warn) { const w = document.createElement('span'); w.className = 'warn'; w.textContent = '⚠ ' + fd.warn; lab.appendChild(w); }
+    if (locked) { const l = document.createElement('span'); l.className = 'lock'; l.textContent = 'in mediastack.conf festgelegt'; lab.appendChild(l); }
+    f.appendChild(lab);
+  });
+  providerHint(); markChanges();
+  $('smigrate').hidden = !SMETA.locked.filter(k => k !== 'MEDIASERVER').length;
+  $('snote').textContent = SMETA.locked.length ? `${SMETA.locked.length} Werte aus mediastack.conf` : '';
+}
+async function loadSettings() {
   const r = await withAuth(() => api('GET', '/settings'));
   if (!r || r.status !== 200) return;
-  SMETA = r; const f = $('sform'); f.textContent = ''; $('serr').textContent = '';
-  const groups = {};
-  r.fields.forEach(fd => (groups[fd.group] = groups[fd.group] || []).push(fd));
-  Object.entries(groups).forEach(([g, fds]) => {
-    const fs = document.createElement('fieldset'); const lg = document.createElement('legend'); lg.textContent = g; fs.appendChild(lg);
-    fds.forEach(fd => {
-      const lab = document.createElement('label'); const sp = document.createElement('span'); sp.textContent = fd.label; lab.appendChild(sp);
-      const v = r.values[fd.key]; const locked = r.locked.includes(fd.key);
-      let inp = document.createElement('input'); inp.name = fd.key; inp.disabled = locked;
-      if (fd.type === 'bool') { inp.type = 'checkbox'; inp.checked = v === 'true'; }
-      else if (fd.type === 'secret') { inp.type = 'password'; inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; inp.autocomplete = 'off'; }
-      else { inp.type = 'text'; inp.value = v || ''; inp.autocapitalize = 'none'; inp.spellcheck = false; }
-      if (fd.type === 'bool') { const w = document.createElement('span'); w.appendChild(inp); lab.appendChild(w); } else lab.appendChild(inp);
-      if (fd.help) { const h = document.createElement('span'); h.className = 'help'; h.textContent = fd.help; lab.appendChild(h); }
-      if (locked) { const l = document.createElement('span'); l.className = 'lock'; l.textContent = 'in mediastack.conf festgelegt'; lab.appendChild(l); }
-      fs.appendChild(lab);
-    });
-    f.appendChild(fs);
-  });
-  $('settings').hidden = false; $('settings').scrollIntoView({ behavior: 'smooth' });
+  SMETA = r; $('serr').textContent = ''; renderSettings();
 }
 async function saveSettings() {
-  const values = {};
+  const values = {}, lines = [], warns = [];
   SMETA.fields.forEach(fd => {
-    if (SMETA.locked.includes(fd.key)) return;
-    const el = $('sform').elements[fd.key];
-    values[fd.key] = fd.type === 'bool' ? String(el.checked) : el.value.trim();
+    if (SMETA.locked.includes(fd.key) || !changed(fd)) return;
+    values[fd.key] = fieldValue(fd);
+    const show = v => Array.isArray(v) ? v.join(', ') || '–' : (v === '' || v == null ? '–' : v);
+    lines.push(`• ${fd.label}: ` + (fd.type === 'secret' || fd.type === 'kv' ? 'neu gesetzt'
+               : `${show(original(fd))} → ${show(values[fd.key])}`) + (fd.effect ? `\n    (${fd.effect})` : ''));
+    if (fd.warn) warns.push('⚠ ' + fd.warn);
   });
-  if (!confirm('Einstellungen speichern und ein Update ausführen?')) return;
+  if (!lines.length) { $('serr').textContent = 'Keine Änderungen'; return; }
+  if (!confirm('Folgendes ändern und anwenden?\n\n' + lines.join('\n') + (warns.length ? '\n\n' + warns.join('\n') : ''))) return;
   $('ssave').disabled = true; $('serr').textContent = '';
   try {
     const r = await withAuth(() => api('POST', '/settings', { values, apply: true }));
-    if (r && r.ok) { $('settings').hidden = true; if (r.job) follow('update'); else $('serr').textContent = r.error || ''; }
+    if (r && r.ok && r.job) follow(r.job);
     else if (r) $('serr').textContent = r.error || ('Fehler ' + r.status);
   } catch { $('serr').textContent = 'Agent nicht erreichbar'; }
   $('ssave').disabled = false;
 }
-$('opensettings').onclick = openSettings;
-$('sclose').onclick = () => { $('settings').hidden = true; };
+async function showHistory() {
+  const h = SMETA.history || [];
+  if (!h.length) { alert('Noch keine früheren Stände gespeichert.'); return; }
+  const fmt = id => `${id.slice(6, 8)}.${id.slice(4, 6)}.${id.slice(0, 4)} ${id.slice(9, 11)}:${id.slice(11, 13)}`;
+  const pick = prompt('Früheren Stand wiederherstellen (Nummer eingeben):\n\n' + h.map((id, i) => `${i + 1}) ${fmt(id)}`).join('\n'));
+  const id = h[parseInt(pick, 10) - 1]; if (!id) return;
+  if (!confirm(`Einstellungen vom ${fmt(id)} wiederherstellen und anwenden?`)) return;
+  const r = await withAuth(() => api('POST', '/settings/restore', { id, apply: true }));
+  if (r && r.ok && r.job) follow(r.job); else if (r) $('serr').textContent = r.error || ('Fehler ' + r.status);
+}
+async function migrateConf() {
+  if (!confirm('Alle web-fähigen Werte aus der mediastack.conf ins Dashboard übernehmen?\n\nSie werden in der Datei auskommentiert (mit Sicherung) und sind danach hier änderbar.')) return;
+  const r = await withAuth(() => api('POST', '/run', { action: 'conf-migrate' }));
+  if (r && r.ok) follow('conf-migrate'); else if (r) $('serr').textContent = r.error || ('Fehler ' + r.status);
+}
 $('ssave').onclick = saveSettings;
+$('shist').onclick = showHistory;
+$('smigrate').onclick = migrateConf;
 document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => run(b.dataset.act));
-$('cclose').onclick = () => { $('console').hidden = true; };
-$('showlog').onclick = async () => { if (await withAuth(() => api('GET', '/log?offset=0'))) { const r = await api('GET', '/info'); follow((r.job || {}).action); } };
 $('logout').onclick = async () => { try { await api('POST', '/logout', {}); } catch {} setToken(null); };
 info();
 setInterval(() => { if (!polling) info(); }, 60000);
@@ -2679,6 +3475,32 @@ case "$CMD" in
     [[ $RECYCLARR_ENABLED == true && $TRASH_ANY_GERMAN == true ]] && radarr_fix_profile_language quiet
     [[ $WHISPARR_ENABLED == true && $MS_CT == jellyfin ]] && jf_restrict_adult "${JF_KEY:-}"
     exit $rc ;;
+  conf-migrate)
+    # web-fähige Werte aus mediastack.conf in die Web-Einstellungen übernehmen
+    [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
+    CF="$SCRIPT_DIR/mediastack.conf"
+    [[ -f $CF ]] || die "Keine mediastack.conf vorhanden"
+    (( ${#CONF_LOCKED[@]} )) || { log "Nichts zu übernehmen – keine web-fähigen Werte in der mediastack.conf"; exit 0; }
+    mkdir -p "$(dirname "$SETTINGS_FILE")"; touch "$SETTINGS_FILE"; chmod 600 "$SETTINGS_FILE"
+    cp -p "$CF" "$CF.bak-$(date +%Y%m%d-%H%M%S)"
+    for _k in "${CONF_LOCKED[@]}"; do
+      if [[ " ${SETTINGS_ARRAYS[*]} " == *" $_k "* ]]; then
+        declare -n _a=$_k; _v=$(IFS='|'; echo "${_a[*]}"); unset -n _a
+      else _v=${!_k:-}; fi
+      [[ $_v == *"'"* || $_v == *$'\n'* ]] && { warn "$_k enthält ' oder Zeilenumbruch – bleibt in der Datei"; continue; }
+      grep -v "^$_k=" "$SETTINGS_FILE" > "$SETTINGS_FILE.tmp" || true
+      printf "%s='%s'\n" "$_k" "$_v" >> "$SETTINGS_FILE.tmp"; mv -f "$SETTINGS_FILE.tmp" "$SETTINGS_FILE"
+      if grep -qE "^[[:space:]]*$_k=" "$CF"; then
+        sed -i -E "s/^([[:space:]]*)($_k=)/\1#ins Web übernommen: \2/" "$CF"
+      else
+        warn "  $_k steht zusammen mit anderen Werten in einer Zeile – bitte dort von Hand auskommentieren"
+      fi
+      log "  $_k → Web-Einstellungen"
+    done
+    chmod 600 "$SETTINGS_FILE"
+    log "Übernommen. Sicherung: $CF.bak-*"
+    # Werte bleiben gleich – Update nur, damit das Dashboard die neue Sperrliste kennt
+    exec bash "$SELF" update ;;
   notify-test)
     [[ -n $GOTIFY_URL && -n $GOTIFY_TOKEN ]] || die "GOTIFY_URL und GOTIFY_TOKEN in mediastack.conf setzen"
     code=$(printf 'X-Gotify-Key: %s\nContent-Type: application/json\n' "$GOTIFY_TOKEN" \
@@ -2739,7 +3561,7 @@ ${c_b}Wechsel: $old → $1${c_0}
   • Radarr/Sonarr, Dashboard und Bibliotheken werden auf $1 umgestellt
 $([[ $1 == emby ]] && echo "  • Emby: Hardware-Transcoding nur mit Emby Premiere")
 EOF
-    read -rp "Fortfahren? [j/N] " a; [[ $a =~ ^[jJyY] ]] || exit 0
+    if [[ ${2:-} != --yes ]]; then read -rp "Fortfahren? [j/N] " a; [[ $a =~ ^[jJyY] ]] || exit 0; fi
     mkdir -p "$STATE_DIR"; echo "$1" > "$MS_STATE"
     exists "$old" && remove_ct "$old" && log "$old entfernt"
     if exists seerr; then remove_ct seerr; fi
@@ -3930,7 +4752,7 @@ fi
 
 # ------------------------------ 9e. Proxy (Traefik) --------------------------
 if proxy_active; then
-  log "Proxy (Traefik, *.$PROXY_DOMAIN)"
+  log "Proxy (Traefik, *.$PROXY_DOMAIN, DNS: $PROXY_DNS_PROVIDER)"
   docker network inspect mediastack >/dev/null 2>&1 || docker network create mediastack >/dev/null
   PROXY_GW=$(docker network inspect mediastack -f '{{(index .IPAM.Config 0).Gateway}}')
   mkdir -p "$PROXY_DIR/dynamic"; chmod 700 "$PROXY_DIR"; touch "$PROXY_DIR/acme.json"; chmod 600 "$PROXY_DIR/acme.json"
@@ -3946,19 +4768,19 @@ entryPoints:
     http:
       middlewares: [lan-only@file]
       tls:
-        certResolver: desec
+        certResolver: dns
         domains:
           - main: "$PROXY_DOMAIN"
             sans: ["*.$PROXY_DOMAIN"]
 providers:
   file: { directory: /etc/traefik/dynamic, watch: true }
 certificatesResolvers:
-  desec:
+  dns:
     acme:
 ${PROXY_ACME_EMAIL:+      email: "$PROXY_ACME_EMAIL"}
       storage: /data/acme.json
       dnsChallenge:
-        provider: desec
+        provider: $PROXY_DNS_PROVIDER
         resolvers: ["1.1.1.1:53", "9.9.9.9:53"]
 log: { level: INFO }
 EOF
@@ -3986,17 +4808,18 @@ EOF
     die "Proxy unter Unraid braucht eine eigene LAN-IP: PROXY_IP setzen (Dashboard → Einstellungen)"
   fi
   _pport=443; [[ -n $PROXY_IP ]] && _pport=""
+  _penv=(); while IFS= read -r _e; do _penv+=(-e "$_e"); done < <(proxy_dns_env)
   run_ct mediastack-proxy "$_pport" "$ICON/traefik.png" -- \
-    "${_pnet[@]}" -e "DESEC_TOKEN=$DESEC_TOKEN" -e "TZ=$TZ" \
+    "${_pnet[@]}" "${_penv[@]}" -e "TZ=$TZ" \
     -v "$PROXY_DIR/traefik.yml:/etc/traefik/traefik.yml:ro" -v "$PROXY_DIR/dynamic:/etc/traefik/dynamic:ro" \
     -v "$PROXY_DIR/acme.json:/data/acme.json" "$IMG_TRAEFIK"
   # zusätzlich ans mediastack-Netz (Backends über das Gateway, Dashboard per Name)
   [[ -n $PROXY_IP ]] && { docker network connect mediastack mediastack-proxy 2>/dev/null || true; }
-  [[ $PROXY_DNS_RECORDS == true ]] && desec_records "$PROXY_LAN_IP"
+  [[ $PROXY_DNS_RECORDS == true ]] && dns_records "$PROXY_LAN_IP"
   log "  https://dashboard.$PROXY_DOMAIN · Zertifikat holt Traefik beim ersten Aufruf (docker logs mediastack-proxy)"
 elif exists mediastack-proxy; then
   remove_ct mediastack-proxy
-  [[ $PROXY_ENABLED == true ]] && warn "Proxy: PROXY_DOMAIN und DESEC_TOKEN setzen"
+  [[ $PROXY_ENABLED == true ]] && warn "Proxy: Domain und Zugangsdaten des DNS-Anbieters setzen (Dashboard → Einstellungen)"
 fi
 
 # ------------------------------- 10. Dashboard -------------------------------

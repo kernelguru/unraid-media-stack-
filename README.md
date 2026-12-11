@@ -193,9 +193,22 @@ Das Script trägt in InfiniDysk automatisch ein (`INFINIDYSK_ARR=true`, Standard
 
 Neue Suchen sind auf höchstens 3 innerhalb von 30 Minuten pro Film oder Episode begrenzt. Die Werte setzt das Script per `NZBDAV_CONFIG__…`. In der InfiniDysk-Oberfläche sind sie deshalb schreibgeschützt. Wer sie selbst pflegen will, setzt `INFINIDYSK_ARR=false`.
 
-## Einstellungen im Dashboard und Add-ons
+## Dashboard: Reiter und Einstellungen
 
-Unter **⚙ Einstellungen** (nach dem Admin-Login) lassen sich Add-ons, Proxy, Gotify und einige weitere Optionen einstellen. **Speichern & anwenden** schreibt `appdata/mediastack/agent/settings.env` (Rechte 600) und startet ein Update mit Live-Ausgabe. **Was in der `mediastack.conf` steht, hat Vorrang.** Solche Felder sind im Web gesperrt („in mediastack.conf festgelegt“).
+Das Dashboard hat vier Reiter:
+- **Übersicht:** Mount-Status und App-Karten, ohne Login
+- **System:** Aktionen (Self-Update, Update, Full-Update, Doctor) sowie die Karten für Agent, Watchdog und Theme-Musik
+- **Protokoll** (Login): Ausgabe des laufenden bzw. letzten Laufs, Eingriffe des Watchdogs
+- **Einstellungen** (Login): rund 60 Optionen in Gruppen: Allgemein, Mediaserver, Qualität & TRaSH, rclone & InfiniDysk, Add-ons, Proxy, Benachrichtigungen, Watchdog, Erweitert
+
+So funktioniert die Einstellungsseite:
+- **Felder:** Jedes Feld zeigt eine Hilfe und was eine Änderung auslöst. Geänderte Felder sind markiert.
+- **Prüfen & anwenden:** Zeigt erst die Liste der Änderungen (alt → neu, mit Auswirkung) und startet dann das Update. Die Ausgabe läuft im Protokoll-Reiter.
+- **Mediaserver-Wechsel:** im Web möglich, mit Warnung, denn Seerr wird dabei neu eingerichtet.
+- **Verlauf:** Die letzten 5 Stände bleiben gespeichert und lassen sich wiederherstellen.
+- **Vorrang der Datei:** Werte, die in der `mediastack.conf` stehen, sind gesperrt. **Aus mediastack.conf übernehmen** (oder `bash mediastack.sh conf-migrate`) verschiebt sie ins Dashboard und kommentiert sie in der Datei aus (Sicherung `mediastack.conf.bak-<Datum>`).
+- **Bleiben in der Datei:** Pfade und Plattform (`APPDATA`, `DATA`, Mount-Pfade, `PUID`/`PGID`, `PLATFORM`, `RCLONE_MODE`), `DASHBOARD_ENABLED` und `DASHBOARD_TRUSTED_PROXY`. Damit kann man sich im Web weder aussperren noch Daten verschieben.
+- **Speicherort:** `appdata/mediastack/agent/settings.env` (Rechte 600), Verlauf in `agent/settings-history/`.
 
 ### NZBHydra2 (`NZBHYDRA_ENABLED`)
 - Container `nzbhydra2` auf Port 5076. Login: Admin-Benutzer der Apps, Form-Login.
@@ -209,10 +222,11 @@ Unter **⚙ Einstellungen** (nach dem Admin-Login) lassen sich Add-ons, Proxy, G
 - Die Apps brauchen meist **HTTPS**, dafür ist der Proxy da.
 
 ### Proxy mit Zertifikat per DNS-01 (`PROXY_ENABLED`)
-- **Traefik** (`mediastack-proxy`) mit Wildcard-Zertifikat `*.PROXY_DOMAIN` von Let's Encrypt über **deSEC** (DNS-01, `DESEC_TOKEN`). Der Token braucht Rechte auf die Zone.
+- **Traefik** (`mediastack-proxy`) mit Wildcard-Zertifikat `*.PROXY_DOMAIN` von Let's Encrypt per DNS-01.
+- **DNS-Anbieter** (`PROXY_DNS_PROVIDER`): alle, die Traefik/lego kennt. In der Auswahl stehen deSEC, Cloudflare, Hetzner, IONOS, netcup, PowerDNS, ALL-INKL, INWX, IPv64, Duck DNS, Dynu, Gandi, OVH, Route 53, DigitalOcean, Porkbun und Namecheap. Die Seite zeigt die nötigen Variablen an. Die Zugangsdaten stehen in `PROXY_DNS_CREDS` als `VAR=Wert` je Zeile, z. B. `CF_DNS_API_TOKEN=…`. Der alte `DESEC_TOKEN` gilt weiter.
 - **Hostnamen:** `dashboard`, `seerr`, `emby`/`jellyfin`, `radarr`, `sonarr`, `prowlarr`, `infinidysk` sowie `nzbhydra`/`aiostreams`, jeweils `.PROXY_DOMAIN`. Alle Router sind **nur aus privaten Netzen** erreichbar.
 - **Unraid:** Pflicht ist eine **eigene LAN-IP** (`PROXY_IP`, Docker-Netz `br0`), denn 80/443 gehören der Unraid-Oberfläche. **Debian:** ohne `PROXY_IP` auf Port 80/443 des Servers.
-- **DNS:** Mit `PROXY_DNS_RECORDS=true` legt das Script bei deSEC A-Records aller Hostnamen auf die Proxy-IP an. Zeigen öffentliche DNS-Einträge auf private IPs, blockt der Router das oft (DNS-Rebind-Schutz). In der FRITZ!Box dann unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* die Domain eintragen.
+- **DNS:** Mit `PROXY_DNS_RECORDS=true` legt das Script bei deSEC bzw. Cloudflare A-Records (andere Anbieter: selbst anlegen) aller Hostnamen auf die Proxy-IP an. Zeigen öffentliche DNS-Einträge auf private IPs, blockt der Router das oft (DNS-Rebind-Schutz). In der FRITZ!Box dann unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* die Domain eintragen.
 - Das Dashboard ist über `https://dashboard.PROXY_DOMAIN` erreichbar, die Knöpfe funktionieren auch dort (der Proxy wird automatisch vertraut). Die App-Links im Dashboard zeigen dann auf die HTTPS-Adressen.
 - Läuft neben Zoraxy, beide stören sich nicht.
 
