@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.1"
+SCRIPT_VERSION="4.3.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2870,13 +2870,21 @@ async function renderWdLog() {
 
 // ---- Einstellungen ------------------------------------------------------------
 let SMETA = null, SGROUP = null;
+// Passwortfelder: Browser/Schlüsselbund füllen gespeicherte Passwörter trotz autocomplete=off ein.
+// Darum gilt ein Wert nur, wenn wirklich getippt oder eingefügt wurde.
+function guardSecret(i) {
+  i.autocomplete = 'new-password'; i.setAttribute('data-1p-ignore', ''); i.setAttribute('data-lpignore', 'true');
+  const mark = () => { i.dataset.typed = '1'; };
+  i.addEventListener('keydown', mark); i.addEventListener('paste', mark); i.addEventListener('drop', mark);
+}
+const typedVal = i => i && i.dataset.typed ? i.value.trim() : '';
 const PRV = () => Object.fromEntries((SMETA.providers || []).map(p => [p.id, p]));
 function fieldValue(fd) {
   const f = $('sform'), el = f.elements[fd.key];
   if (fd.type === 'provider') { const s = f.elements.__prov_sel.value; return s === '__other' ? f.elements.__prov_custom.value.trim() : s; }
   if (fd.type === 'creds') {
     if (currentProvider() === '__other' || !PRV()[currentProvider()]) return f.elements.__creds_kv.value.trim();
-    return [...f.querySelectorAll('input[data-cred]')].filter(i => i.value.trim()).map(i => `${i.dataset.cred}=${i.value.trim()}`).join(';');
+    return [...f.querySelectorAll('input[data-cred]')].filter(i => typedVal(i)).map(i => `${i.dataset.cred}=${typedVal(i)}`).join(';');
   }
   if (fd.type === 'zone') return f.elements.__zone.value.trim().toLowerCase();
   if (fd.type === 'subdomains') return [...f.querySelectorAll('tr[data-svc]')].map(r => {
@@ -2885,6 +2893,7 @@ function fieldValue(fd) {
   if (fd.type === 'bool') return String(el.checked);
   if (fd.type === 'multi') return [...f.querySelectorAll(`input[data-multi="${fd.key}"]:checked`)].map(i => i.value);
   if (fd.type === 'volumes') return el.value.split('\n').map(x => x.trim()).filter(Boolean);
+  if (fd.type === 'secret') return typedVal(el);
   return el.value.trim();
 }
 function original(fd) {
@@ -2936,6 +2945,7 @@ function renderCredsInto() {
     const l = document.createElement('span'); l.textContent = x.label; r.appendChild(l);
     const i = document.createElement('input'); i.dataset.cred = x.var; i.disabled = locked; i.autocomplete = 'off';
     i.type = /URL|ENDPOINT|REGION|CUSTOMER|USER|LOGIN|ACCESS_KEY_ID/.test(x.var) ? 'text' : 'password';
+    if (i.type === 'password') guardSecret(i); else i.dataset.typed = '1';
     i.placeholder = isSet(x.var) ? '•••••• gesetzt – leer = unverändert' : 'nicht gesetzt'; i.oninput = markChanges; r.appendChild(i);
     const n = document.createElement('code'); n.textContent = x.var; r.appendChild(n);
     w.appendChild(r);
@@ -2947,7 +2957,7 @@ function renderCredsInto() {
   }
 }
 async function loadZones() {
-  const creds = {}; $('sform').querySelectorAll('input[data-cred]').forEach(i => { if (i.value.trim()) creds[i.dataset.cred] = i.value.trim(); });
+  const creds = {}; $('sform').querySelectorAll('input[data-cred]').forEach(i => { if (typedVal(i)) creds[i.dataset.cred] = typedVal(i); });
   $('zonestat').textContent = ' prüfe …';
   const r = await withAuth(() => api('POST', '/dns/zones', { provider: currentProvider(), creds }));
   if (r && r.zones) {
@@ -3022,7 +3032,7 @@ function renderSettings() {
       else inp.placeholder = v && v.set ? `gesetzt: ${v.keys.join(', ')} – leer lassen = unverändert` : 'VARIABLE=Wert (je Zeile)'; }
     else { inp = document.createElement('input');
       inp.type = fd.type === 'secret' ? 'password' : (fd.type === 'int' || fd.type === 'port') ? 'number' : 'text';
-      if (fd.type === 'secret') { inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; inp.autocomplete = 'off'; }
+      if (fd.type === 'secret') { inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; guardSecret(inp); }
       else { inp.value = v ?? ''; inp.autocapitalize = 'none'; inp.spellcheck = false; } }
     if (!['multi', 'provider', 'creds', 'zone', 'subdomains'].includes(fd.type)) { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
     lab.appendChild(inp);
