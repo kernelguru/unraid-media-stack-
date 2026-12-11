@@ -25,7 +25,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="3.7.0"
+SCRIPT_VERSION="4.0.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -141,6 +141,9 @@ IMG_SEERR="ghcr.io/seerr-team/seerr:latest"
 IMG_RECYCLARR="ghcr.io/recyclarr/recyclarr:8"    # "latest" wird nicht mehr gepflegt
 IMG_DASHBOARD="nginx:alpine"
 IMG_AGENT="python:3-alpine"           # Dashboard-Aktionen
+IMG_NZBHYDRA="lscr.io/linuxserver/nzbhydra2:latest"
+IMG_AIOSTREAMS="ghcr.io/viren070/aiostreams:latest"
+IMG_TRAEFIK="traefik:v3"
 IMG_JOB="debian:stable-slim"            # führt Script-Läufe aus (nsenter)
 IMG_WHISPARR="ghcr.io/hotio/whisparr:v3"
 
@@ -174,6 +177,19 @@ WATCHDOG_ENABLED=true
 # Watchdog prüft auch die Container: gestoppt -> starten, 3x keine Antwort
 # (15 Min.) -> neu starten, max. 3 Neustarts/Stunde. Ausnahmen (Leerzeichen):
 WATCHDOG_IGNORE=""
+# ---- Add-ons (auch im Dashboard unter "Einstellungen" schaltbar) ----------
+NZBHYDRA_ENABLED=false               # NZBHydra2, Indexer automatisch aus Prowlarr
+AIOSTREAMS_ENABLED=false             # AIOStreams (Stremio/AIOStreams-App) über InfiniDysk + NZBHydra2
+PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC), nur LAN
+PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
+PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
+PROXY_NETWORK=""                     # Docker-Netz für PROXY_IP (leer: Unraid br0)
+DESEC_TOKEN=""                       # deSEC-API-Token (DNS-01 und A-Records)
+PROXY_ACME_EMAIL=""                  # optional, für Let's Encrypt
+PROXY_DNS_RECORDS=true               # A-Records der Hostnamen bei deSEC anlegen
+P_NZBHYDRA=5076
+P_AIOSTREAMS=3100
+
 # Benachrichtigungen per Gotify (leer = aus). Token: Gotify -> Apps -> Create Application
 GOTIFY_URL=""
 GOTIFY_TOKEN=""
@@ -236,6 +252,28 @@ host_mode() { [[ $RCLONE_MODE == plugin || $RCLONE_MODE == systemd ]]; }
 
 STATE_DIR="$APPDATA/mediastack"
 SECRETS="$STATE_DIR/secrets.env"
+
+# ---- Einstellungen aus dem Dashboard -----------------------------------------
+# Werte aus der Weboberfläche (settings.env, vom Agent geschrieben). Was in der
+# mediastack.conf (nicht auskommentiert) steht, hat Vorrang und ist im Web gesperrt.
+SETTINGS_FILE="$STATE_DIR/agent/settings.env"
+SETTINGS_KEYS=(NZBHYDRA_ENABLED AIOSTREAMS_ENABLED PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK
+               DESEC_TOKEN PROXY_ACME_EMAIL PROXY_DNS_RECORDS THEME_MUSIC THEME_LOUDNESS
+               GOTIFY_URL GOTIFY_TOKEN GOTIFY_ARR WATCHDOG_IGNORE)
+CONF_LOCKED=()
+for _k in "${SETTINGS_KEYS[@]}"; do
+  [[ -f $SCRIPT_DIR/mediastack.conf ]] && grep -qE "^[[:space:]]*$_k=" "$SCRIPT_DIR/mediastack.conf" && CONF_LOCKED+=("$_k")
+done
+if [[ -f $SETTINGS_FILE ]]; then
+  while IFS= read -r _l; do
+    # nur bekannte Schlüssel mit sicher gequotetem Wert
+    [[ $_l =~ ^([A-Z_]+)=(\'[^\']*\'|[A-Za-z0-9._:/@+-]*)$ ]] || continue
+    _k=${BASH_REMATCH[1]}
+    [[ " ${SETTINGS_KEYS[*]} " == *" $_k "* && " ${CONF_LOCKED[*]} " != *" $_k "* ]] || continue
+    eval "$_l"
+  done < "$SETTINGS_FILE"
+fi
+[[ -z $PROXY_NETWORK && $PLATFORM == unraid ]] && PROXY_NETWORK=br0
 RC_USER=${RC_USER:-rclone}; RC_PASS_CONF=${RC_PASS:-}
 # Mediaserver: mediastack.conf > gespeicherte Wahl > (Erstinstallation: Frage)
 MS_STATE="$STATE_DIR/mediaserver"
@@ -251,7 +289,7 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(dashboard mediastack-agent mediastack-themes seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
+CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-themes aiostreams nzbhydra2 seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -481,6 +519,10 @@ write_default_conf() {
 #GOTIFY_URL=""                       # z. B. https://gotify.example.de – Benachrichtigungen
 #GOTIFY_TOKEN=""                     # App-Token aus Gotify
 #GOTIFY_PRIORITY=$GOTIFY_PRIORITY  GOTIFY_ARR=$GOTIFY_ARR
+# ---- Add-ons (auch im Dashboard → Einstellungen; Werte hier haben Vorrang) ----
+#NZBHYDRA_ENABLED=$NZBHYDRA_ENABLED  AIOSTREAMS_ENABLED=$AIOSTREAMS_ENABLED
+#PROXY_ENABLED=$PROXY_ENABLED  PROXY_DOMAIN="$PROXY_DOMAIN"  PROXY_IP="$PROXY_IP"
+#DESEC_TOKEN=""                      # deSEC-API-Token für DNS-01 und A-Records
 #DASHBOARD_ENABLED=$DASHBOARD_ENABLED  # Seite ohne Login – nur im LAN!
 #DASHBOARD_TRUSTED_PROXY="$DASHBOARD_TRUSTED_PROXY"  # LAN-Proxy für die Knöpfe, z. B. "192.168.1.125"
 #GITHUB_TOKEN=""                     # privates Repo: Fine-grained Token (Contents: Read-only)
@@ -560,6 +602,8 @@ dash_checks() {
   printf '%s\n' "Seerr|$P_SEERR|/api/v1/status" "$MS_LABEL|$P_JELLYFIN|$MS_PING" "Radarr|$P_RADARR|/ping" \
     "Sonarr|$P_SONARR|/ping" "Prowlarr|$P_PROWLARR|/ping" "InfiniDysk|$P_INFINIDYSK|/"
   [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$P_WHISPARR|/ping"
+  [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
+  [[ $AIOSTREAMS_ENABLED == true ]] && echo "AIOStreams|$P_AIOSTREAMS|/api/v1/status"
   [[ $RCLONE_RC == true ]] && echo "rclone RC|$P_RCLONE_RC|/|$SERVER_IP"
   return 0
 }
@@ -727,6 +771,74 @@ def notify_changes():
     nsave(n)
 
 
+SETTINGS = "/state/settings.env"
+CHECK = {
+    "bool": r"^(true|false)$",
+    "domain": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
+    "ip": r"^$|^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$",
+    "text": r"^[A-Za-z0-9._-]{0,64}$",
+    "email": r"^$|^[^@\s']{1,100}@[^@\s']{1,100}$",
+    "url": r"^$|^https?://[^\s'\"]{1,300}$",
+    "secret": r"^[^\s'\"\\]{0,300}$",
+    "loudness": r"^(off|-?\d{1,2}(\.\d)?)$",
+    "words": r"^[a-z0-9 _-]{0,300}$",
+}
+
+
+def settings_meta():
+    try:
+        return json.load(open("/app/settings-meta.json"))
+    except (OSError, ValueError):
+        return {"fields": [], "locked": [], "values": {}}
+
+
+def settings_read():
+    d = {}
+    try:
+        for line in open(SETTINGS):
+            m = re.match(r"^([A-Z_]+)='([^']*)'$", line.strip())
+            if m:
+                d[m[1]] = m[2]
+    except OSError:
+        pass
+    return d
+
+
+def settings_get():
+    meta, saved = settings_meta(), settings_read()
+    vals = dict(meta.get("values", {}))
+    for f in meta.get("fields", []):
+        k = f["key"]
+        if k in saved and k not in meta.get("locked", []):
+            vals[k] = {"set": bool(saved[k])} if f["type"] == "secret" else saved[k]
+    return {"fields": meta.get("fields", []), "locked": meta.get("locked", []), "values": vals,
+            "platform": meta.get("platform")}
+
+
+def settings_save(values):
+    meta, saved = settings_meta(), settings_read()
+    fields = {f["key"]: f for f in meta.get("fields", [])}
+    for k, v in values.items():
+        if k not in fields:
+            return 400, {"error": f"unbekannte Einstellung {k}"}
+        if k in meta.get("locked", []):
+            return 400, {"error": f"{k} ist in mediastack.conf festgelegt"}
+        v = str(v).strip()
+        t = fields[k]["type"]
+        if t == "secret" and v == "":
+            continue                          # leer = unverändert
+        if not re.match(CHECK[t], v):
+            return 400, {"error": f"Ungültiger Wert für {fields[k]['label']}"}
+        saved[k] = v
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w") as f:
+        for k, v in saved.items():
+            f.write(f"{k}='{v}'\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SETTINGS)
+    return 200, {"ok": True}
+
+
 def check_images():
     """Vergleicht je Container den lokalen Image-Digest mit der Registry (über den Docker-Daemon)."""
     items = []
@@ -833,7 +945,7 @@ class H(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 4096:
+        if n > 16384:
             return None
         try:
             return json.loads(self.rfile.read(n) or b"{}")
@@ -868,6 +980,10 @@ class H(BaseHTTPRequestHandler):
                                    "job": job_state(), "authed": self.authed(),
                                    "images": {"checked": images["t"] or None, "busy": images["busy"],
                                               "items": images["items"]}})
+        if p == "/api/settings":
+            if not self.authed():
+                return self.send(401, {"error": "Anmeldung erforderlich"})
+            return self.send(200, settings_get())
         if p == "/api/log":
             if not self.authed():
                 return self.send(401, {"error": "Anmeldung erforderlich"})
@@ -908,6 +1024,17 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/logout":
             with lock: sessions.pop(self.headers.get("X-Auth-Token", ""), None)
             return self.send(200, {"ok": True})
+        if p == "/api/settings":
+            vals = b.get("values")
+            if not isinstance(vals, dict):
+                return self.send(400, {"error": "ungültig"})
+            code, r = settings_save(vals)
+            if code == 200 and b.get("apply"):
+                jc, jr = start_job("update")
+                r["job"] = jc == 200
+                if jc != 200:
+                    r["error"] = jr.get("error")
+            return self.send(code, r)
         if p == "/api/run":
             a = b.get("action")
             if a not in ACTIONS:
@@ -941,11 +1068,43 @@ PYAGENT
                  repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
+  # Einstellungsseite: Felder, gesperrte Schlüssel (mediastack.conf), aktuelle Werte
+  local _vals='{}' _k _v
+  for _k in "${SETTINGS_KEYS[@]}"; do
+    _v=${!_k:-}
+    case $_k in
+      DESEC_TOKEN|GOTIFY_TOKEN) _vals=$(jq --arg k "$_k" --argjson s "$([[ -n $_v ]] && echo true || echo false)" '.[$k] = {set: $s}' <<<"$_vals") ;;
+      *) _vals=$(jq --arg k "$_k" --arg v "$_v" '.[$k] = $v' <<<"$_vals") ;;
+    esac
+  done
+  jq -n --argjson vals "$_vals" --args '{locked: $ARGS.positional, values: $vals, platform: "'"$PLATFORM"'", fields: [
+    {key:"NZBHYDRA_ENABLED",  group:"Add-ons", label:"NZBHydra2", type:"bool", help:"Indexer automatisch aus Prowlarr"},
+    {key:"AIOSTREAMS_ENABLED",group:"Add-ons", label:"AIOStreams", type:"bool", help:"Streams für Stremio / AIOStreams-App über InfiniDysk (+ NZBHydra2)"},
+    {key:"THEME_MUSIC",       group:"Add-ons", label:"Theme-Musik", type:"bool", help:"theme.mp3 für Filme und Serien"},
+    {key:"PROXY_ENABLED",     group:"Proxy (HTTPS, nur LAN)", label:"Proxy aktiv", type:"bool", help:"Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC)"},
+    {key:"PROXY_DOMAIN",      group:"Proxy (HTTPS, nur LAN)", label:"Domain", type:"domain", help:"z. B. media.example.de → seerr.media.example.de"},
+    {key:"PROXY_IP",          group:"Proxy (HTTPS, nur LAN)", label:"Eigene LAN-IP", type:"ip", help:"Unraid: Pflicht (Netz br0). Debian: leer = Ports 80/443 des Servers"},
+    {key:"PROXY_NETWORK",     group:"Proxy (HTTPS, nur LAN)", label:"Docker-Netz für die IP", type:"text", help:"leer = br0 (Unraid)"},
+    {key:"DESEC_TOKEN",       group:"Proxy (HTTPS, nur LAN)", label:"deSEC-Token", type:"secret", help:"leer lassen = unverändert"},
+    {key:"PROXY_ACME_EMAIL",  group:"Proxy (HTTPS, nur LAN)", label:"E-Mail für Let’s Encrypt", type:"email", help:"optional"},
+    {key:"PROXY_DNS_RECORDS", group:"Proxy (HTTPS, nur LAN)", label:"A-Records bei deSEC anlegen", type:"bool", help:"Hostnamen → Proxy-IP (Router: DNS-Rebind-Schutz beachten)"},
+    {key:"GOTIFY_URL",        group:"Benachrichtigungen", label:"Gotify-URL", type:"url", help:"leer = aus"},
+    {key:"GOTIFY_TOKEN",      group:"Benachrichtigungen", label:"Gotify-App-Token", type:"secret", help:"leer lassen = unverändert"},
+    {key:"GOTIFY_ARR",        group:"Benachrichtigungen", label:"Radarr/Sonarr melden Downloads", type:"bool", help:""},
+    {key:"THEME_LOUDNESS",    group:"Sonstiges", label:"Theme-Lautheit (LUFS)", type:"loudness", help:"z. B. -20, off = unverändert"},
+    {key:"WATCHDOG_IGNORE",   group:"Sonstiges", label:"Watchdog ignoriert", type:"words", help:"Containernamen, mit Leerzeichen getrennt"}
+  ]}' "${CONF_LOCKED[@]}" > "$AGENT_APP/settings-meta.json"
+  chmod 600 "$AGENT_APP/settings-meta.json"
+
   # nginx: statische Seite + /api/ an den Agent – nur private Adressen.
   # Proxys werden abgelehnt, außer den in DASHBOARD_TRUSTED_PROXY genannten:
   # deren X-Forwarded-For liefert die echte Client-IP (muss ebenfalls privat sein).
-  local ip realip="" trust=""
-  for ip in $DASHBOARD_TRUSTED_PROXY; do
+  local ip realip="" trust="" _tp=$DASHBOARD_TRUSTED_PROXY
+  # eigener Proxy: erreicht das Dashboard über das mediastack-Netz
+  if proxy_active; then
+    _tp+=" $(docker network inspect mediastack -f '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null)"
+  fi
+  for ip in $_tp; do
     [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || { warn "DASHBOARD_TRUSTED_PROXY: '$ip' ist keine IPv4-Adresse – ignoriert"; continue; }
     realip+="set_real_ip_from $ip;"$'\n'; trust+="  $ip 1;"$'\n'
   done
@@ -973,7 +1132,7 @@ server {
     proxy_set_header X-Forwarded-Host $ms_fwdhost;
     proxy_buffering off;
     proxy_read_timeout 120s;
-    client_max_body_size 8k;
+    client_max_body_size 32k;
   }
 }
 NGX
@@ -992,6 +1151,123 @@ start_agent() {
     -v "$AGENT_STATE:/state" -v "$AGENT_APP:/app:ro" -v "$SCRIPT_DIR:/script:ro" \
     -v "$STATE_DIR/themes:/themes:ro" \
     "$IMG_AGENT" python3 -u /app/agent.py
+}
+
+# ---- NZBHydra2: Indexer aus Prowlarr ------------------------------------------
+HYDRA_EDIT="$STATE_DIR/hydra-edit.py"
+write_hydra_edit() {
+  cat > "$HYDRA_EDIT" <<'PYHYDRA'
+#!/usr/bin/env python3
+# Passt nzbhydra.yml an: API-Key, Login (FORM), Indexer aus Prowlarr ("Prowlarr: ..."-Einträge).
+# Eigene, von Hand angelegte Indexer bleiben erhalten.
+import json, uuid, yaml
+
+inp = json.load(open("/in/hydra-input.json"))
+path = "/c/nzbhydra.yml"
+c = yaml.safe_load(open(path)) or {}
+
+c.setdefault("main", {})["apiKey"] = inp["apiKey"]
+
+a = c.setdefault("auth", {})
+a["authType"] = "FORM"
+for k in ("restrictAdmin", "restrictSearch", "restrictStats", "restrictDetailsDl", "restrictIndexerSelection"):
+    a[k] = True
+users = [u for u in (a.get("users") or []) if u.get("username") != inp["user"]]
+users.append({"username": inp["user"], "password": "{noop}" + inp["pass"], "maySeeAdmin": True,
+              "maySeeDetailsDl": True, "maySeeStats": True, "showIndexerSelection": True})
+a["users"] = users
+
+old = {i.get("name"): i for i in (c.get("indexers") or [])}
+idx = [i for i in (c.get("indexers") or []) if not str(i.get("name", "")).startswith("Prowlarr: ")]
+for d in inp["indexers"]:
+    e = old.get(d["name"]) or {}
+    e.update({
+        "id": e.get("id") or str(uuid.uuid4()),
+        "name": d["name"], "host": d["host"], "apiKey": d["apiKey"], "apiPath": None,
+        "searchModuleType": "NEWZNAB", "backend": "NEWZNAB", "state": "ENABLED",
+        "enabledForSearchSource": "BOTH", "configComplete": True,
+        "preselect": e.get("preselect", True), "showOnSearch": e.get("showOnSearch", True),
+        "score": e.get("score", 0),
+        "supportedSearchIds": e.get("supportedSearchIds") or ["IMDB", "TMDB", "TVDB"],
+        "supportedSearchTypes": e.get("supportedSearchTypes") or ["SEARCH", "TVSEARCH", "MOVIE"],
+    })
+    idx.append(e)
+c["indexers"] = idx
+
+with open(path + ".tmp", "w") as f:
+    yaml.safe_dump(c, f, sort_keys=False, allow_unicode=True)
+import os
+os.replace(path + ".tmp", path)
+print(f"nzbhydra.yml: {len(inp['indexers'])} Prowlarr-Indexer, Login {inp['user']}")
+PYHYDRA
+}
+
+hydra_sync() {  # [force] – nur bei Änderung: Hydra stoppen, nzbhydra.yml anpassen, starten
+  [[ $NZBHYDRA_ENABLED == true ]] && exists nzbhydra2 || return 0
+  local kp idx desired sig f="$APPDATA/nzbhydra2/nzbhydra.yml" in="$STATE_DIR/hydra-in"
+  kp=$(grep -oP '(?<=<ApiKey>)[^<]+' "$APPDATA/prowlarr/config.xml" 2>/dev/null) || return 0
+  idx=$(curl -s -m 15 -H "X-Api-Key: $kp" "http://127.0.0.1:$P_PROWLARR/api/v1/indexer" 2>/dev/null) || return 0
+  desired=$(jq -c --arg b "http://$SERVER_IP:$P_PROWLARR" --arg k "$kp" \
+    '[.[] | select(.protocol == "usenet" and .enable) | {name: ("Prowlarr: " + .name), host: "\($b)/\(.id)", apiKey: $k}]
+     | sort_by(.name)' <<<"$idx" 2>/dev/null) || return 0
+  [[ -f $f ]] || return 1
+  sig=$(printf '%s|%s|%s|%s' "$desired" "${NZBHYDRA_API_KEY:-}" "$ADMIN_USER" "$ADMIN_PASS" | md5sum | cut -c1-12)
+  [[ ${1:-} != force && $(cat "$STATE_DIR/.hydra.sig" 2>/dev/null) == "$sig" ]] && return 0
+  [[ -f $HYDRA_EDIT ]] || write_hydra_edit
+  mkdir -p "$in"; chmod 700 "$in"
+  jq -n --arg k "${NZBHYDRA_API_KEY:-}" --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --argjson i "$desired" \
+    '{apiKey: $k, user: $u, pass: $p, indexers: $i}' > "$in/hydra-input.json"; chmod 600 "$in/hydra-input.json"
+  docker stop -t 30 nzbhydra2 >/dev/null 2>&1
+  if docker run --rm -v "$APPDATA/nzbhydra2:/c" -v "$in:/in:ro" -v "$HYDRA_EDIT:/e.py:ro" "$IMG_AGENT" \
+       sh -c 'pip install -q --root-user-action=ignore pyyaml >/dev/null 2>&1; python3 /e.py'; then
+    echo "$sig" > "$STATE_DIR/.hydra.sig"
+    chown "$PUID:$PGID" "$f" 2>/dev/null || true
+    logger -t mediastack "NZBHydra2: Indexer aus Prowlarr abgeglichen ($(jq length <<<"$desired"))"
+  else
+    warn "  NZBHydra2-Konfiguration konnte nicht angepasst werden"
+  fi
+  rm -f "$in/hydra-input.json"
+  docker start nzbhydra2 >/dev/null 2>&1
+}
+
+# ---- Proxy (Traefik, DNS-01 über deSEC) ----------------------------------------
+PROXY_DIR="$STATE_DIR/proxy"
+proxy_active() { [[ $PROXY_ENABLED == true && -n $PROXY_DOMAIN && -n $DESEC_TOKEN ]]; }
+proxy_hosts() {  # "sub|ziel" – Ziel über das Gateway des mediastack-Netzes (= Host)
+  local gw=$1
+  echo "dashboard|http://dashboard:80"
+  echo "seerr|http://$gw:$P_SEERR"
+  echo "$MS_CT|http://$gw:$P_JELLYFIN"
+  echo "radarr|http://$gw:$P_RADARR"
+  echo "sonarr|http://$gw:$P_SONARR"
+  echo "prowlarr|http://$gw:$P_PROWLARR"
+  echo "infinidysk|http://$gw:$P_INFINIDYSK"
+  [[ $WHISPARR_ENABLED == true ]] && echo "whisparr|http://$gw:$P_WHISPARR"
+  [[ $NZBHYDRA_ENABLED == true ]] && echo "nzbhydra|http://$gw:$P_NZBHYDRA"
+  [[ $AIOSTREAMS_ENABLED == true ]] && echo "aiostreams|http://$gw:$P_AIOSTREAMS"
+  return 0
+}
+proxy_url() {  # sub -> https-Adresse (oder leer)
+  proxy_active && echo "https://$1.$PROXY_DOMAIN"
+}
+
+desec_records() {  # ip – A-Records der Hostnamen in der passenden deSEC-Zone setzen
+  local ip=$1 zones zone="" z sub body h
+  zones=$(curl -s -m 15 -H "Authorization: Token $DESEC_TOKEN" https://desec.io/api/v1/domains/ | jq -r '.[].name' 2>/dev/null)
+  for z in $zones; do   # längste passende Zone
+    [[ $PROXY_DOMAIN == "$z" || $PROXY_DOMAIN == *".$z" ]] && (( ${#z} > ${#zone} )) && zone=$z
+  done
+  [[ -n $zone ]] || { warn "  deSEC: keine Zone passend zu $PROXY_DOMAIN gefunden (Token-Rechte?)"; return 1; }
+  sub=${PROXY_DOMAIN%"$zone"}; sub=${sub%.}
+  body=$(while IFS='|' read -r h _; do
+           printf '%s\n' "${h}${sub:+.$sub}"
+         done < <(proxy_hosts x) | jq -R . | jq -sc --arg ip "$ip" '[.[] | {subname: ., type: "A", ttl: 3600, records: [$ip]}]')
+  if printf 'Authorization: Token %s\nContent-Type: application/json\n' "$DESEC_TOKEN" \
+     | curl -sf -m 20 -o /dev/null -H @- -X PATCH --data-binary "$body" "https://desec.io/api/v1/domains/$zone/rrsets/"; then
+    log "  deSEC: $(jq length <<<"$body") A-Records in $zone → $ip"
+  else
+    warn "  deSEC: A-Records konnten nicht gesetzt werden"
+  fi
 }
 
 # ---- Benachrichtigungen (Gotify) ------------------------------------------------
@@ -1045,7 +1321,8 @@ watchdog_apps() {
   while IFS='|' read -r name port path host; do
     case $name in
       Seerr) c=seerr ;; Radarr) c=radarr ;; Sonarr) c=sonarr ;; Prowlarr) c=prowlarr ;;
-      InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; "$MS_LABEL") c=$MS_CT ;; *) continue ;;
+      InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; NZBHydra2) c=nzbhydra2 ;; AIOStreams) c=aiostreams ;;
+      "$MS_LABEL") c=$MS_CT ;; *) continue ;;
     esac
     HURL[$c]="http://${host:-127.0.0.1}:$port$path"
   done < <(dash_checks)
@@ -1191,9 +1468,30 @@ write_dashboard() {
        '.apps += [{name:"rclone RC", desc:"Remote Control", url:$u, ping:$u, icon:$i, user:$usr, key:$k, keyLabel:"Passwort"}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
+  if [[ $NZBHYDRA_ENABLED == true ]]; then
+    jq --arg u "http://$SERVER_IP:$P_NZBHYDRA/" --arg i "$ICON/nzbhydra2.png" --arg k "${NZBHYDRA_API_KEY:-}" \
+       '.apps += [{name:"NZBHydra2", desc:"Indexer-Suche (aus Prowlarr)", url:$u, ping:$u, icon:$i, key:$k}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
+  if [[ $AIOSTREAMS_ENABLED == true ]]; then
+    jq --arg u "${AIO_URL:-http://$SERVER_IP:$P_AIOSTREAMS}/stremio/configure" --arg i "$ICON/aiostreams.png" \
+       --arg k "${AIOSTREAMS_MANIFEST:-}" \
+       '.apps += [{name:"AIOStreams", desc:"Streams für Stremio / AIOStreams-App", url:$u, ping:$u, icon:$i,
+                   key:$k, keyLabel:"Install-Link"}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
+  # mit Proxy: Links auf die HTTPS-Adressen
+  if proxy_active; then
+    jq --arg d "$PROXY_DOMAIN" --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
+       ({Seerr:"seerr", Radarr:"radarr", Sonarr:"sonarr", Prowlarr:"prowlarr", InfiniDysk:"infinidysk",
+         Whisparr:"whisparr", NZBHydra2:"nzbhydra", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
+       | .apps |= map(if $m[.name] then .url = ("https://\($m[.name]).\($d)/" + (if .name == "AIOStreams" then "stremio/configure" else "" end)) else . end)
+       | .proxy = {domain: $d}' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
   jq --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
      ({Seerr:"seerr", Radarr:"radarr", Sonarr:"sonarr", Prowlarr:"prowlarr", InfiniDysk:"infinidysk",
-       Whisparr:"whisparr"} + {($msn): $msc}) as $m
+       Whisparr:"whisparr", NZBHydra2:"nzbhydra2", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
      | .apps |= map(. + (if $m[.name] then {ct: $m[.name]} else {} end))' \
      "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   chmod 644 "$DASH_DIR/apps.json"
@@ -1254,6 +1552,16 @@ write_dashboard() {
   .chead { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid #262a33; font-size:14px; }
   .chead span { flex:1; } .chead button { color:#d1d5db; }
   .console pre { margin:0; padding:10px 12px; max-height:55vh; overflow:auto; font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap; word-break:break-word; }
+  .settings { background:var(--card); border:1px solid var(--line); border-radius:12px; margin-bottom:16px; }
+  .settings form { padding:4px 14px; }
+  .settings fieldset { border:0; border-top:1px solid var(--line); padding:10px 0; margin:0; }
+  .settings legend { font-weight:600; font-size:14px; padding:0; }
+  .settings label { display:grid; grid-template-columns:minmax(140px,220px) 1fr; gap:4px 12px; align-items:center; margin:8px 0; font-size:14px; }
+  .settings input[type=text], .settings input[type=password] { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font-size:14px; }
+  .settings .help { grid-column:2; color:var(--muted); font-size:12px; }
+  .settings .lock { grid-column:2; color:var(--accent); font-size:12px; }
+  .srow { display:flex; gap:8px; align-items:center; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--line); }
+  .srow .err { flex:1; color:var(--bad); font-size:13px; }
   dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--text); padding:18px; width:min(340px,90vw); }
   dialog::backdrop { background:rgba(0,0,0,.45); }
   dialog input { width:100%; margin:4px 0 10px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font-size:15px; }
@@ -1274,7 +1582,14 @@ write_dashboard() {
     <button data-act="full-update" title="Alle Images neu laden, Container mit neuem Image neu anlegen">Full-Update</button>
     <button data-act="doctor" title="rclone-Mount prüfen und automatisch reparieren">Doctor</button>
     <button id="showlog" hidden>Ausgabe</button>
+    <button id="opensettings">⚙ Einstellungen</button>
     <button id="logout" hidden>Abmelden</button>
+  </div>
+  <div class="settings" id="settings" hidden>
+    <div class="chead"><span>Einstellungen</span><button id="sclose">Schließen</button></div>
+    <form id="sform"></form>
+    <div class="srow"><span class="err" id="serr"></span>
+      <button id="ssave" class="primary">Speichern &amp; anwenden</button></div>
   </div>
   <div class="console" id="console" hidden>
     <div class="chead"><span id="ctitle"></span><button id="cclose">Schließen</button></div>
@@ -1589,6 +1904,52 @@ async function renderWatchdog() {
 }
 renderWatchdog();
 setInterval(renderWatchdog, 60000);
+
+// ---- Einstellungen (nur mit Login) -------------------------------------------
+let SMETA = null;
+async function openSettings() {
+  const r = await withAuth(() => api('GET', '/settings'));
+  if (!r || r.status !== 200) return;
+  SMETA = r; const f = $('sform'); f.textContent = ''; $('serr').textContent = '';
+  const groups = {};
+  r.fields.forEach(fd => (groups[fd.group] = groups[fd.group] || []).push(fd));
+  Object.entries(groups).forEach(([g, fds]) => {
+    const fs = document.createElement('fieldset'); const lg = document.createElement('legend'); lg.textContent = g; fs.appendChild(lg);
+    fds.forEach(fd => {
+      const lab = document.createElement('label'); const sp = document.createElement('span'); sp.textContent = fd.label; lab.appendChild(sp);
+      const v = r.values[fd.key]; const locked = r.locked.includes(fd.key);
+      let inp = document.createElement('input'); inp.name = fd.key; inp.disabled = locked;
+      if (fd.type === 'bool') { inp.type = 'checkbox'; inp.checked = v === 'true'; }
+      else if (fd.type === 'secret') { inp.type = 'password'; inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; inp.autocomplete = 'off'; }
+      else { inp.type = 'text'; inp.value = v || ''; inp.autocapitalize = 'none'; inp.spellcheck = false; }
+      if (fd.type === 'bool') { const w = document.createElement('span'); w.appendChild(inp); lab.appendChild(w); } else lab.appendChild(inp);
+      if (fd.help) { const h = document.createElement('span'); h.className = 'help'; h.textContent = fd.help; lab.appendChild(h); }
+      if (locked) { const l = document.createElement('span'); l.className = 'lock'; l.textContent = 'in mediastack.conf festgelegt'; lab.appendChild(l); }
+      fs.appendChild(lab);
+    });
+    f.appendChild(fs);
+  });
+  $('settings').hidden = false; $('settings').scrollIntoView({ behavior: 'smooth' });
+}
+async function saveSettings() {
+  const values = {};
+  SMETA.fields.forEach(fd => {
+    if (SMETA.locked.includes(fd.key)) return;
+    const el = $('sform').elements[fd.key];
+    values[fd.key] = fd.type === 'bool' ? String(el.checked) : el.value.trim();
+  });
+  if (!confirm('Einstellungen speichern und ein Update ausführen?')) return;
+  $('ssave').disabled = true; $('serr').textContent = '';
+  try {
+    const r = await withAuth(() => api('POST', '/settings', { values, apply: true }));
+    if (r && r.ok) { $('settings').hidden = true; if (r.job) follow('update'); else $('serr').textContent = r.error || ''; }
+    else if (r) $('serr').textContent = r.error || ('Fehler ' + r.status);
+  } catch { $('serr').textContent = 'Agent nicht erreichbar'; }
+  $('ssave').disabled = false;
+}
+$('opensettings').onclick = openSettings;
+$('sclose').onclick = () => { $('settings').hidden = true; };
+$('ssave').onclick = saveSettings;
 document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => run(b.dataset.act));
 $('cclose').onclick = () => { $('console').hidden = true; };
 $('showlog').onclick = async () => { if (await withAuth(() => api('GET', '/log?offset=0'))) { const r = await api('GET', '/info'); follow((r.job || {}).action); } };
@@ -2311,7 +2672,10 @@ case "$CMD" in
       notify "rclone-Mount ausgefallen" "${LAST_BAD:-unbekannt} – automatische Reparatur fehlgeschlagen" 3
       notify_state_set mount_ok false
     fi
-    if [[ -z $(find "$STATE_DIR/update.running" -mmin -120 2>/dev/null) ]]; then detect_ip; watchdog_apps; fi
+    if [[ -z $(find "$STATE_DIR/update.running" -mmin -120 2>/dev/null) ]]; then
+      detect_ip; watchdog_apps
+      [[ -f $SECRETS ]] && source "$SECRETS"; hydra_sync
+    fi
     [[ $RECYCLARR_ENABLED == true && $TRASH_ANY_GERMAN == true ]] && radarr_fix_profile_language quiet
     [[ $WHISPARR_ENABLED == true && $MS_CT == jellyfin ]] && jf_restrict_adult "${JF_KEY:-}"
     exit $rc ;;
@@ -2450,7 +2814,10 @@ if (( PULL )); then
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
       IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
-      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true ]] || continue ;;
+      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $NZBHYDRA_ENABLED == true ]] || continue ;;
+      IMG_NZBHYDRA) [[ $NZBHYDRA_ENABLED == true ]] || continue ;;
+      IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
+      IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
     esac
     docker pull -q "${!v}" >/dev/null && echo "    ${!v}" || warn "Pull fehlgeschlagen: ${!v}"
   done
@@ -3502,6 +3869,136 @@ elif exists mediastack-themes; then
   remove_ct mediastack-themes
 fi
 
+# ------------------------------ 9c. NZBHydra2 --------------------------------
+if [[ $NZBHYDRA_ENABLED == true ]]; then
+  log "NZBHydra2"
+  mkdir -p "$APPDATA/nzbhydra2"; chown "$PUID:$PGID" "$APPDATA/nzbhydra2"
+  [[ -n ${NZBHYDRA_API_KEY:-} ]] || { NZBHYDRA_API_KEY=$(genkey); save_secret NZBHYDRA_API_KEY "$NZBHYDRA_API_KEY"; }
+  write_hydra_edit
+  run_ct nzbhydra2 $P_NZBHYDRA "$ICON/nzbhydra2.png" -- \
+    "${LSIO_ENV[@]}" -p $P_NZBHYDRA:5076 -v "$APPDATA/nzbhydra2:/config" "$IMG_NZBHYDRA"
+  for _i in $(seq 1 60); do [[ -f $APPDATA/nzbhydra2/nzbhydra.yml ]] && break; sleep 3; done
+  wait_http "http://127.0.0.1:$P_NZBHYDRA/" || warn "  NZBHydra2 antwortet nicht"
+  hydra_sync force && log "  Indexer aus Prowlarr übernommen, Login $ADMIN_USER" || warn "  Abgleich mit Prowlarr fehlgeschlagen"
+  wait_http "http://127.0.0.1:$P_NZBHYDRA/" || true
+elif exists nzbhydra2; then
+  remove_ct nzbhydra2
+fi
+
+# ------------------------------ 9d. AIOStreams -------------------------------
+AIO_URL=""
+if [[ $AIOSTREAMS_ENABLED == true ]]; then
+  log "AIOStreams"
+  mkdir -p "$APPDATA/aiostreams"
+  _s=${AIOSTREAMS_SECRET:-}
+  (( ${#_s} == 64 )) || { AIOSTREAMS_SECRET=$(genkey)$(genkey); save_secret AIOSTREAMS_SECRET "$AIOSTREAMS_SECRET"; }
+  AIO_URL=$(proxy_url aiostreams); [[ -n $AIO_URL ]] || AIO_URL="http://$SERVER_IP:$P_AIOSTREAMS"
+  # nzbDAV-Zugang für alle Konfigurationen fest vorgeben (im UI versteckt)
+  _aio_creds=$(printf 'nzbdav.url=http://%s:%s\nnzbdav.apiKey=%s\nnzbdav.username=%s\nnzbdav.password=%s\nnzbdav.aiostreamsAuth=%s:%s' \
+    "$SERVER_IP" "$P_INFINIDYSK" "${NZBDAV_API_KEY:-}" "${WEBDAV_USER:-}" "${WEBDAV_PASS:-}" "$ADMIN_USER" "$ADMIN_PASS")
+  _aio_env=(-e "BASE_URL=$AIO_URL" -e "SECRET_KEY=$AIOSTREAMS_SECRET" -e "DATABASE_URI=sqlite://./data/db.sqlite"
+            -e "AIOSTREAMS_AUTH=$ADMIN_USER:$ADMIN_PASS" -e "FORCED_SERVICE_CREDENTIALS=$_aio_creds")
+  if [[ $NZBHYDRA_ENABLED == true ]]; then
+    _aio_env+=(-e "BUILTIN_NZBHYDRA_URL=http://$SERVER_IP:$P_NZBHYDRA" -e "BUILTIN_NZBHYDRA_API_KEY=${NZBHYDRA_API_KEY:-}")
+  fi
+  run_ct aiostreams $P_AIOSTREAMS "$ICON/aiostreams.png" -- \
+    -e "TZ=$TZ" "${_aio_env[@]}" -p $P_AIOSTREAMS:3000 -v "$APPDATA/aiostreams:/app/data" "$IMG_AIOSTREAMS"
+  wait_http "http://127.0.0.1:$P_AIOSTREAMS/api/v1/status" || warn "  AIOStreams antwortet nicht – docker logs aiostreams"
+  # Konfiguration einmalig per API anlegen: nzbDAV + NZBHydra2
+  if [[ -z ${AIOSTREAMS_UUID:-} ]]; then
+    _cfg=$(jq -nc --argjson hy "$([[ $NZBHYDRA_ENABLED == true ]] && echo true || echo false)" '{
+      services: [{id: "nzbdav", enabled: true, credentials: {}}],
+      presets: (if $hy then [{type: "nzbhydra", instanceId: "hydra", enabled: true,
+                               options: {name: "NZBHydra2", services: ["nzbdav"], mediaTypes: []}}] else [] end)}')
+    _r=$(curl -s -m 30 -H 'Content-Type: application/json' -X POST \
+           --data-binary "$(jq -nc --argjson c "$_cfg" --arg p "$ADMIN_PASS" '{config: $c, password: $p}')" \
+           "http://127.0.0.1:$P_AIOSTREAMS/api/v1/user" 2>/dev/null || true)
+    if [[ $(jq -r '.success // false' <<<"$_r" 2>/dev/null) == true ]]; then
+      AIOSTREAMS_UUID=$(jq -r '.data.uuid' <<<"$_r"); AIOSTREAMS_EPW=$(jq -r '.data.encryptedPassword' <<<"$_r")
+      save_secret AIOSTREAMS_UUID "$AIOSTREAMS_UUID"; save_secret AIOSTREAMS_EPW "$AIOSTREAMS_EPW"
+      log "  Konfiguration angelegt (nzbDAV$([[ $NZBHYDRA_ENABLED == true ]] && echo " + NZBHydra2"))"
+    else
+      warn "  AIOStreams-Konfiguration nicht automatisch angelegt: $(jq -r '.error.message // .detail // empty' <<<"$_r" 2>/dev/null | head -c 200)"
+      warn "  Bitte unter $AIO_URL/stremio/configure: Dienst nzbDAV aktivieren, Addon NZBHydra hinzufügen, speichern."
+    fi
+  fi
+  [[ -n ${AIOSTREAMS_UUID:-} ]] && AIOSTREAMS_MANIFEST="$AIO_URL/stremio/$AIOSTREAMS_UUID/$AIOSTREAMS_EPW/manifest.json"
+  [[ $AIO_URL == http://* ]] && warn "  AIOStreams läuft ohne HTTPS – Apps brauchen meist HTTPS (PROXY_ENABLED)."
+elif exists aiostreams; then
+  remove_ct aiostreams
+fi
+
+# ------------------------------ 9e. Proxy (Traefik) --------------------------
+if proxy_active; then
+  log "Proxy (Traefik, *.$PROXY_DOMAIN)"
+  docker network inspect mediastack >/dev/null 2>&1 || docker network create mediastack >/dev/null
+  PROXY_GW=$(docker network inspect mediastack -f '{{(index .IPAM.Config 0).Gateway}}')
+  mkdir -p "$PROXY_DIR/dynamic"; chmod 700 "$PROXY_DIR"; touch "$PROXY_DIR/acme.json"; chmod 600 "$PROXY_DIR/acme.json"
+  cat > "$PROXY_DIR/traefik.yml" <<EOF
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint: { to: websecure, scheme: https }
+  websecure:
+    address: ":443"
+    http:
+      middlewares: [lan-only@file]
+      tls:
+        certResolver: desec
+        domains:
+          - main: "$PROXY_DOMAIN"
+            sans: ["*.$PROXY_DOMAIN"]
+providers:
+  file: { directory: /etc/traefik/dynamic, watch: true }
+certificatesResolvers:
+  desec:
+    acme:
+${PROXY_ACME_EMAIL:+      email: "$PROXY_ACME_EMAIL"}
+      storage: /data/acme.json
+      dnsChallenge:
+        provider: desec
+        resolvers: ["1.1.1.1:53", "9.9.9.9:53"]
+log: { level: INFO }
+EOF
+  {
+    echo "http:"
+    echo "  middlewares:"
+    echo "    lan-only:"
+    echo "      ipAllowList: { sourceRange: [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\", \"127.0.0.0/8\"] }"
+    echo "  routers:"
+    while IFS='|' read -r _h _t; do
+      echo "    $_h: { rule: \"Host(\`$_h.$PROXY_DOMAIN\`)\", entryPoints: [websecure], service: $_h, tls: {} }"
+    done < <(proxy_hosts "$PROXY_GW")
+    echo "  services:"
+    while IFS='|' read -r _h _t; do
+      echo "    $_h: { loadBalancer: { servers: [ { url: \"$_t\" } ] } }"
+    done < <(proxy_hosts "$PROXY_GW")
+  } > "$PROXY_DIR/dynamic/mediastack.yml"
+  # eigene LAN-IP (macvlan/ipvlan) oder Ports 80/443 auf dem Host
+  _pnet=(--network mediastack -p 80:80 -p 443:443); PROXY_LAN_IP=$SERVER_IP
+  if [[ -n $PROXY_IP ]]; then
+    docker network inspect "$PROXY_NETWORK" >/dev/null 2>&1 \
+      || die "Docker-Netz '$PROXY_NETWORK' für PROXY_IP fehlt (Unraid: Einstellungen → Docker → benutzerdefiniertes Netz br0)"
+    _pnet=(--network "$PROXY_NETWORK" --ip "$PROXY_IP"); PROXY_LAN_IP=$PROXY_IP
+  elif [[ $PLATFORM == unraid ]]; then
+    die "Proxy unter Unraid braucht eine eigene LAN-IP: PROXY_IP setzen (Dashboard → Einstellungen)"
+  fi
+  _pport=443; [[ -n $PROXY_IP ]] && _pport=""
+  run_ct mediastack-proxy "$_pport" "$ICON/traefik.png" -- \
+    "${_pnet[@]}" -e "DESEC_TOKEN=$DESEC_TOKEN" -e "TZ=$TZ" \
+    -v "$PROXY_DIR/traefik.yml:/etc/traefik/traefik.yml:ro" -v "$PROXY_DIR/dynamic:/etc/traefik/dynamic:ro" \
+    -v "$PROXY_DIR/acme.json:/data/acme.json" "$IMG_TRAEFIK"
+  # zusätzlich ans mediastack-Netz (Backends über das Gateway, Dashboard per Name)
+  [[ -n $PROXY_IP ]] && { docker network connect mediastack mediastack-proxy 2>/dev/null || true; }
+  [[ $PROXY_DNS_RECORDS == true ]] && desec_records "$PROXY_LAN_IP"
+  log "  https://dashboard.$PROXY_DOMAIN · Zertifikat holt Traefik beim ersten Aufruf (docker logs mediastack-proxy)"
+elif exists mediastack-proxy; then
+  remove_ct mediastack-proxy
+  [[ $PROXY_ENABLED == true ]] && warn "Proxy: PROXY_DOMAIN und DESEC_TOKEN setzen"
+fi
+
 # ------------------------------- 10. Dashboard -------------------------------
 if [[ $DASHBOARD_ENABLED == true ]]; then
   log "Dashboard"
@@ -3528,6 +4025,9 @@ cat <<EOF
 
 ${c_b}════════════ Media-Stack bereit ════════════${c_0}
 $([[ $DASHBOARD_ENABLED == true ]] && echo "  Dashboard   http://$SERVER_IP:$P_DASHBOARD   ← alle Links + API-Keys")
+$(proxy_active && echo "  HTTPS       https://dashboard.$PROXY_DOMAIN  (Proxy ${PROXY_LAN_IP:-})")
+$([[ $AIOSTREAMS_ENABLED == true ]] && echo "  AIOStreams  ${AIO_URL:-}/stremio/configure  (Install-Link im Dashboard)")
+$([[ $NZBHYDRA_ENABLED == true ]] && echo "  NZBHydra2   http://$SERVER_IP:$P_NZBHYDRA")
   Seerr       $SE        ← hier Filme/Serien anfragen
   $(printf '%-11s' "$MS_LABEL") http://$SERVER_IP:$P_JELLYFIN
   Radarr      $RA

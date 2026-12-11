@@ -109,3 +109,11 @@
 # Benachrichtigungen per Gotify
 #GOTIFY_URL="https://gotify.example.de"
 #GOTIFY_TOKEN=""
+
+# Add-ons (auch im Dashboard unter Einstellungen; Werte hier haben Vorrang)
+#NZBHYDRA_ENABLED=true
+#AIOSTREAMS_ENABLED=true
+#PROXY_ENABLED=true
+#PROXY_DOMAIN="media.example.de"
+#PROXY_IP="192.168.1.60"            # Unraid: Pflicht (Netz br0)
+#DESEC_TOKEN=""

@@ -193,6 +193,29 @@ Das Script trägt in InfiniDysk automatisch ein (`INFINIDYSK_ARR=true`, Standard
 
 Neue Suchen sind auf höchstens 3 innerhalb von 30 Minuten pro Film oder Episode begrenzt. Die Werte setzt das Script per `NZBDAV_CONFIG__…`. In der InfiniDysk-Oberfläche sind sie deshalb schreibgeschützt. Wer sie selbst pflegen will, setzt `INFINIDYSK_ARR=false`.
 
+## Einstellungen im Dashboard und Add-ons
+
+Unter **⚙ Einstellungen** (nach dem Admin-Login) lassen sich Add-ons, Proxy, Gotify und einige weitere Optionen einstellen. **Speichern & anwenden** schreibt `appdata/mediastack/agent/settings.env` (Rechte 600) und startet ein Update mit Live-Ausgabe. **Was in der `mediastack.conf` steht, hat Vorrang.** Solche Felder sind im Web gesperrt („in mediastack.conf festgelegt“).
+
+### NZBHydra2 (`NZBHYDRA_ENABLED`)
+- Container `nzbhydra2` auf Port 5076. Login: Admin-Benutzer der Apps, Form-Login.
+- **Indexer kommen aus Prowlarr:** Jeder aktive Usenet-Indexer wird als „Prowlarr: Name“ eingetragen, über seinen eigenen Prowlarr-Endpunkt (`http://<IP>:9696/<id>/api`). Eigene Indexer in Hydra bleiben erhalten.
+- Der **Watchdog gleicht alle 5 Minuten ab.** Bei Änderungen in Prowlarr wird Hydra kurz gestoppt, die `nzbhydra.yml` angepasst und Hydra wieder gestartet.
+
+### AIOStreams (`AIOSTREAMS_ENABLED`)
+- Container `aiostreams` auf Port 3100. Die nzbDAV-Zugangsdaten (InfiniDysk) sind fest vorgegeben und im UI versteckt (`FORCED_SERVICE_CREDENTIALS`). Mit NZBHydra2 ist es als eingebaute Quelle eingetragen (`BUILTIN_NZBHYDRA_*`).
+- Das Script legt eine Konfiguration per API an (Dienst nzbDAV und Addon NZBHydra2, Passwort = Admin-Passwort). Den **Install-Link** (`…/manifest.json`) gibt es verdeckt auf der Dashboard-Karte, für die AIOStreams-App oder Stremio.
+- Streams laufen über den eingebauten Proxy von AIOStreams (`AIOSTREAMS_AUTH` = Admin-Login). Die WebDAV-Zugangsdaten landen so nicht in Stream-Links.
+- Die Apps brauchen meist **HTTPS**, dafür ist der Proxy da.
+
+### Proxy mit Zertifikat per DNS-01 (`PROXY_ENABLED`)
+- **Traefik** (`mediastack-proxy`) mit Wildcard-Zertifikat `*.PROXY_DOMAIN` von Let's Encrypt über **deSEC** (DNS-01, `DESEC_TOKEN`). Der Token braucht Rechte auf die Zone.
+- **Hostnamen:** `dashboard`, `seerr`, `emby`/`jellyfin`, `radarr`, `sonarr`, `prowlarr`, `infinidysk` sowie `nzbhydra`/`aiostreams`, jeweils `.PROXY_DOMAIN`. Alle Router sind **nur aus privaten Netzen** erreichbar.
+- **Unraid:** Pflicht ist eine **eigene LAN-IP** (`PROXY_IP`, Docker-Netz `br0`), denn 80/443 gehören der Unraid-Oberfläche. **Debian:** ohne `PROXY_IP` auf Port 80/443 des Servers.
+- **DNS:** Mit `PROXY_DNS_RECORDS=true` legt das Script bei deSEC A-Records aller Hostnamen auf die Proxy-IP an. Zeigen öffentliche DNS-Einträge auf private IPs, blockt der Router das oft (DNS-Rebind-Schutz). In der FRITZ!Box dann unter *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz* die Domain eintragen.
+- Das Dashboard ist über `https://dashboard.PROXY_DOMAIN` erreichbar, die Knöpfe funktionieren auch dort (der Proxy wird automatisch vertraut). Die App-Links im Dashboard zeigen dann auf die HTTPS-Adressen.
+- Läuft neben Zoraxy, beide stören sich nicht.
+
 ## Benachrichtigungen (Gotify)
 
 ```bash
