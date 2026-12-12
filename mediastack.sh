@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.5"
+SCRIPT_VERSION="4.3.6"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -601,6 +601,9 @@ arr_allowed_hosts() {
   [[ -n $hn ]] && h+=("$hn" "$hn.local")
   IFS=',; ' read -r -a extra <<<"$ARR_ALLOWED_HOSTS"
   h+=("${extra[@]}")
+  if proxy_active; then   # Hostnamen des eigenen Proxys (Traefik)
+    for svc in radarr sonarr prowlarr whisparr; do h+=("$(proxy_fqdn "$svc")"); done
+  fi
   printf '%s\n' "${h[@]}" | awk 'NF && !seen[tolower($0)]++' | paste -sd, -
 }
 
@@ -4304,8 +4307,12 @@ arr_add() {
   arr "$key" POST "$base/$res" "$body" >/dev/null && log "  $name → $res angelegt"
 }
 
-set_auth() {  # key base
-  local cfg; cfg=$(arr "$1" GET "$2/config/host") || return 1
+ARR_RESTART=()
+set_auth() {  # key base container
+  local cfg old; cfg=$(arr "$1" GET "$2/config/host") || return 1
+  old=$(jq -r '.allowedHosts // ""' <<<"$cfg")
+  # Allowed Hosts wirken erst nach einem Neustart der App
+  [[ ${old,,} != "$(arr_allowed_hosts | tr 'A-Z' 'a-z')" ]] && ARR_RESTART+=("$3")
   cfg=$(jq -c --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg h "$(arr_allowed_hosts)" '
     .authenticationMethod="forms" | .authenticationRequired="disabledForLocalAddresses"
     | .allowedHosts=$h
@@ -4317,7 +4324,7 @@ for app in radarr sonarr; do
   if [[ $app == radarr ]]; then K=$KEY_RADARR; B="$RA/api/v3"; ROOT=/data/media/movies; CATF=movieCategory; CAT=$CAT_MOVIES
   else                          K=$KEY_SONARR; B="$SO/api/v3"; ROOT=/data/media/tv;     CATF=tvCategory;    CAT=$CAT_TV; fi
   log "Konfiguriere ${app^}"
-  set_auth "$K" "$B" || warn "  Login konnte nicht gesetzt werden"
+  set_auth "$K" "$B" "$app" || warn "  Login konnte nicht gesetzt werden"
 
   if ! arr "$K" GET "$B/rootfolder" | jq -e --arg p "$ROOT" 'any(.[]; .path==$p)' >/dev/null; then
     arr "$K" POST "$B/rootfolder" "{\"path\":\"$ROOT\"}" >/dev/null && log "  Root-Ordner $ROOT"
@@ -4337,7 +4344,7 @@ done
 if [[ $WHISPARR_ENABLED == true ]]; then
   K=$KEY_WHISPARR; B="$WH/api/v3"
   log "Konfiguriere Whisparr"
-  set_auth "$K" "$B" || warn "  Login konnte nicht gesetzt werden"
+  set_auth "$K" "$B" whisparr || warn "  Login konnte nicht gesetzt werden"
   if ! arr "$K" GET "$B/rootfolder" | jq -e 'any(.[]; .path=="/data/media/adult")' >/dev/null; then
     arr "$K" POST "$B/rootfolder" '{"path":"/data/media/adult"}' >/dev/null && log "  Root-Ordner /data/media/adult"
   fi
@@ -4354,7 +4361,7 @@ fi
 
 log "Konfiguriere Prowlarr"
 PB="$PR/api/v1"
-set_auth "$KEY_PROWLARR" "$PB" || warn "  Login konnte nicht gesetzt werden"
+set_auth "$KEY_PROWLARR" "$PB" prowlarr || warn "  Login konnte nicht gesetzt werden"
 PR_APPS=(Radarr Sonarr); [[ $WHISPARR_ENABLED == true ]] && PR_APPS+=(Whisparr)
 for app in "${PR_APPS[@]}"; do
   case $app in
@@ -4382,6 +4389,15 @@ for entry in "${INDEXERS[@]}"; do
                      elif .name=="apiPath" then .value="/api" else . end)')
   arr "$KEY_PROWLARR" POST "$PB/indexer" "$body" >/dev/null && log "  Indexer $iname angelegt" || warn "  Indexer $iname fehlgeschlagen"
 done
+
+if ((${#ARR_RESTART[@]})); then
+  log "Allowed Hosts geändert – Neustart: ${ARR_RESTART[*]}"
+  docker restart "${ARR_RESTART[@]}" >/dev/null || warn "  Neustart fehlgeschlagen"
+  for _c in "${ARR_RESTART[@]}"; do   # warten, bis die API wieder antwortet (Recyclarr & Co. brauchen sie)
+    case $_c in radarr) _p=$P_RADARR ;; sonarr) _p=$P_SONARR ;; prowlarr) _p=$P_PROWLARR ;; *) _p=${P_WHISPARR:-} ;; esac
+    for _i in $(seq 1 30); do curl -fs -m 3 "http://127.0.0.1:$_p/ping" >/dev/null 2>&1 && break; sleep 2; done
+  done
+fi
 
 # ------------------------------- 7b. TRaSH-Guides (Recyclarr) ---------------
 # Bevorzugt SEERR_PROFILE, dann ein "[German] HD"-Profil, dann irgendein
