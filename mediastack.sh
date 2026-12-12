@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.4"
+SCRIPT_VERSION="4.3.5"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -191,6 +191,7 @@ PROXY_DNS_PROVIDER="desec"           # Traefik/lego-Anbieter: desec, cloudflare,
 PROXY_DNS_CREDS=""                   # Zugangsdaten des Anbieters: "VAR=Wert;VAR2=Wert2"
 DESEC_TOKEN=""                       # (älter) deSEC-Token, gilt wenn PROXY_DNS_CREDS leer
 PROXY_ACME_EMAIL=""                  # optional, für Let's Encrypt
+PROXY_DNS_WAIT=300                   # DNS-01 ohne Resolver: Sekunden Wartezeit vor der Prüfung (deSEC verteilt teils erst nach Minuten)
 PROXY_DNS_RESOLVERS=""               # DNS-01: Resolver für die Sichtbarkeitsprüfung, z. B. "1.1.1.1:53,9.9.9.9:53"; leer = DNS des Netzes, feste Wartezeit
 PROXY_DNS_RECORDS=true               # A-Records der Hostnamen bei deSEC anlegen
 P_NZBHYDRA=5076
@@ -269,7 +270,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
               INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
-              PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_RECORDS GOTIFY_URL 
+              PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
               P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
               JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES IMG_INFINIDYSK 
@@ -1622,7 +1623,15 @@ PYAGENT
   "group": "Proxy (HTTPS, nur LAN)",
   "label": "DNS-Resolver für DNS-01",
   "type": "resolvers",
-  "help": "leer = DNS deines Netzes und 120 s feste Wartezeit (wenn die Firewall DNS ins Internet blockt). Sonst z. B. 1.1.1.1:53,9.9.9.9:53 – Traefik prüft dann, ob der Eintrag sichtbar ist",
+  "help": "leer = DNS deines Netzes und feste Wartezeit (siehe unten) (wenn die Firewall DNS ins Internet blockt). Sonst z. B. 1.1.1.1:53,9.9.9.9:53 – Traefik prüft dann, ob der Eintrag sichtbar ist",
+  "effect": "Proxy wird neu angelegt"
+ },
+ {
+  "key": "PROXY_DNS_WAIT",
+  "group": "Proxy (HTTPS, nur LAN)",
+  "label": "DNS-01 Wartezeit (Sekunden)",
+  "type": "int", "min": 30, "max": 900,
+  "help": "nur ohne DNS-Resolver: so lange wartet Traefik nach dem Anlegen des TXT-Eintrags. deSEC braucht teils mehrere Minuten, bis alle Nameserver ihn kennen",
   "effect": "Proxy wird neu angelegt"
  },
  {
@@ -5115,6 +5124,7 @@ fi
 
 # ------------------------------ 9e. Proxy (Traefik) --------------------------
 if proxy_active; then
+  [[ ${PROXY_DNS_WAIT:-} =~ ^[0-9]{2,3}$ ]] || PROXY_DNS_WAIT=300
   log "Proxy (Traefik, $PROXY_DOMAIN, $([[ $PROXY_CHALLENGE == tls ]] && echo TLS-ALPN-01 || echo "DNS-01 über $PROXY_DNS_PROVIDER"))"
   docker network inspect mediastack >/dev/null 2>&1 || docker network create mediastack >/dev/null
   PROXY_GW=$(docker network inspect mediastack -f '{{(index .IPAM.Config 0).Gateway}}')
@@ -5145,7 +5155,7 @@ $( if [[ $PROXY_CHALLENGE == dns ]]; then
      if [[ -n ${PROXY_DNS_RESOLVERS:-} ]]; then   # Sichtbarkeit über diese Resolver prüfen
        printf '        resolvers: [%s]\n' "$(sed 's/[^,]*/"&"/g; s/,/, /g' <<<"$PROXY_DNS_RESOLVERS")"
      else                                        # DNS des Netzes; Prüfung aus, fest warten (Firewall blockt oft DNS nach außen)
-       printf '        propagation:\n          disableChecks: true\n          delayBeforeChecks: 120s\n'
+       printf '        propagation:\n          disableChecks: true\n          delayBeforeChecks: %ss\n' "${PROXY_DNS_WAIT:-300}"
      fi
    else
      printf '      tlsChallenge: {}\n'
