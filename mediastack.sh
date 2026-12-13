@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.4.0"
+SCRIPT_VERSION="4.4.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -5138,6 +5138,7 @@ CLIPS = (0.15, 0.30, 0.45, 0.60)      # Positionen in der Laufzeit (Ende wegen S
 CLIP_LEN, FADE, WIDTH, MIN_LEN = 3.0, 0.5, 960, 120
 RETRY_ERR, RETRY_NONE = 7 * 86400, 60 * 86400
 PAUSE = 60
+CLIP_TIMEOUT = 240            # liefert die Datei so lange nichts, ist sie gerade zu langsam (Usenet)
 VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts")
 DEV = "/dev/dri/renderD128"
 
@@ -5320,7 +5321,7 @@ def clip(src, info, t, out, gpu):
     else:
         cmd = base + ["-ss", f"{t:.2f}", "-t", f"{CLIP_LEN}", "-i", src, "-an", "-sn", "-dn",
                       "-vf", f"scale={WIDTH}:{h}:flags=bilinear{tail}"]
-    run(cmd + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-x264-params", "threads=1", out])
+    run(cmd + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-x264-params", "threads=1", out], CLIP_TIMEOUT)
 
 
 def make_backdrop(src, dest_dir):
@@ -5328,19 +5329,25 @@ def make_backdrop(src, dest_dir):
     if info["dur"] < MIN_LEN:
         return "none", "zu kurz"
     with tempfile.TemporaryDirectory(dir="/state") as d:
-        parts, gpu_used = [], False
+        parts, gpu_used, slow = [], False, 0
         for i, p in enumerate(CLIPS):
             out = os.path.join(d, f"c{i}.mp4")
+            t0, err = time.time(), None
             for gpu in ((True, False) if GPU else (False,)):
                 try:
                     clip(src, info, info["dur"] * p, out, gpu)
                     if os.path.getsize(out) > 2000:
                         parts.append(out); gpu_used |= gpu
+                    err = None
                     break
+                except subprocess.TimeoutExpired:
+                    err = f"nach {CLIP_TIMEOUT} s keine Daten"; slow += 1
+                    break                      # liegt an der Datei, nicht an der GPU – nicht mit CPU wiederholen
                 except Exception as e:
                     err = e
-            else:
-                log(f"  Ausschnitt {i + 1} fehlgeschlagen: {err}")
+            log(f"  Ausschnitt {i + 1}/{len(CLIPS)}: " + (f"fehlgeschlagen: {err}" if err else f"{int(time.time() - t0)} s"))
+            if slow >= 2:
+                return "error", "Datei liefert zu langsam (Usenet/InfiniDysk) – nächster Versuch in 7 Tagen"
         if len(parts) < 2:
             return "error", "keine Ausschnitte (Datei nicht lesbar?)"
         durs = [float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f], 60))
@@ -5415,13 +5422,17 @@ def night(st, forced):
     for it in todo:
         if done >= CONF["per_night"] or (not forced and not in_window()):
             break
+        waited = False
         while streaming():                     # niemanden beim Schauen stören
+            if not waited:
+                log("Warte – im Mediaserver läuft gerade ein Video"); waited = True
             if not forced and not in_window():
                 break
             time.sleep(60)
         if not forced and not in_window():
             break
         t0 = time.time()
+        log(f"Bearbeite {it['title']} …")
         try:
             src = it.get("file") or first_episode(it["series_id"])
             if not src:
