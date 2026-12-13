@@ -17,6 +17,8 @@
 #    bash mediastack.sh notify-test     -> Gotify-Testnachricht
 #    bash mediastack.sh conf-migrate    -> Werte aus mediastack.conf ins Dashboard übernehmen
 #    bash mediastack.sh mediaserver jellyfin|emby -> Mediaserver wechseln
+#    bash mediastack.sh infinidysk-upgrade [--yes]  -> InfiniDysk 1.x → 2.x (Config wird übernommen)
+#    bash mediastack.sh infinidysk-rollback [--yes] -> zurück zu InfiniDysk 1.x
 #    bash mediastack.sh watchdog pause|resume -> Mount-Überwachung pausieren
 #    bash mediastack.sh dashboard-status -> Status fürs Dashboard schreiben (läuft minütlich)
 #    bash mediastack.sh remove          -> Container entfernen (Daten bleiben!)
@@ -26,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.4.2"
+SCRIPT_VERSION="4.5.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -137,6 +139,7 @@ RCLONE_PLG_CONF="/boot/config/plugins/rclone/.rclone.conf"
 
 # Images
 IMG_INFINIDYSK="ghcr.io/infinidysk/infinidysk:latest"   # ggf. anpassen!
+IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:latest"   # 2.x (Rust, eingebauter Mount)
 IMG_RCLONE="rclone/rclone:latest"
 IMG_PROWLARR="lscr.io/linuxserver/prowlarr:latest"
 IMG_RADARR="lscr.io/linuxserver/radarr:latest"
@@ -261,6 +264,11 @@ case $RCLONE_MODE in
   *)       RCLONE_BIN=/usr/sbin/rcloneorig; RCLONE_CONF=$APPDATA/rclone-nzbdav/rclone.conf ;;
 esac
 host_mode() { [[ $RCLONE_MODE == plugin || $RCLONE_MODE == systemd ]]; }
+# InfiniDysk-Version (Zustand, kein Konfig-Wert): 2 nach "infinidysk-upgrade"
+nd_ver() { cat "$STATE_DIR/infinidysk.ver" 2>/dev/null || echo 1; }
+# 2.x mit eingebautem FUSE-Mount statt rclone. Unraid: Mount aus Containern kommt
+# nicht zuverlässig auf dem Host an -> dort bleibt rclone, 2.x liefert nur WebDAV.
+nd_fuse() { [[ $(nd_ver) == 2 && $PLATFORM != unraid ]]; }
 
 STATE_DIR="$APPDATA/mediastack"
 SECRETS="$STATE_DIR/secrets.env"
@@ -636,7 +644,7 @@ dash_checks() {
   [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$P_WHISPARR|/ping"
   [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
   [[ $AIOSTREAMS_ENABLED == true ]] && echo "AIOStreams|$P_AIOSTREAMS|/api/v1/status"
-  [[ $RCLONE_RC == true ]] && echo "rclone RC|$P_RCLONE_RC|/|$SERVER_IP"
+  [[ $RCLONE_RC == true ]] && ! nd_fuse && echo "rclone RC|$P_RCLONE_RC|/|$SERVER_IP"
   return 0
 }
 write_status_json() {
@@ -683,7 +691,8 @@ JOB = "mediastack-job"
 ACTIONS = {"self-update": ["self-update"], "update": ["update"], "full-update": ["full-update"],
            "doctor": ["doctor", "--yes"], "conf-migrate": ["conf-migrate"],
            "mediaserver-jellyfin": ["mediaserver", "jellyfin", "--yes"],
-           "mediaserver-emby": ["mediaserver", "emby", "--yes"]}
+           "mediaserver-emby": ["mediaserver", "emby", "--yes"],
+           "infinidysk-upgrade": ["infinidysk-upgrade", "--yes"], "infinidysk-rollback": ["infinidysk-rollback", "--yes"]}
 IMG_TTL = 6 * 3600
 images = {"t": 0, "items": [], "busy": False}
 TTL = 8 * 3600
@@ -1201,7 +1210,7 @@ class H(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 pass
             return self.send(200, {"system": system,
-                                   "local": lv, "remote": rv, "update": bool(lv and rv and newer(rv, lv)),
+                                   "nd_ver": CONF.get("nd_ver", 1), "local": lv, "remote": rv, "update": bool(lv and rv and newer(rv, lv)),
                                    "job": job_state(), "authed": self.authed(),
                                    "images": {"checked": images["t"] or None, "busy": images["busy"],
                                               "items": images["items"]}})
@@ -1309,10 +1318,10 @@ PYAGENT
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg st "$AGENT_STATE" --arg self "$SELF" \
         --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" --arg ght "${GITHUB_TOKEN:-}" \
         --arg gu "${GOTIFY_URL:-}" --arg gt "${GOTIFY_TOKEN:-}" --argjson gp "${GOTIFY_PRIORITY:-5}" \
-        --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
+        --argjson ndv "$(nd_ver)" --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
             --arg ip "${PROXY_IP:-$SERVER_IP}" '{domain:$d, challenge:$c, provider:$pv, ip:$ip}' || echo null)" \
         --args '{proxy:$px, user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # Einstellungsseite: Schema, DNS-Anbieter, gesperrte Schlüssel, aktuelle Werte
@@ -2554,6 +2563,8 @@ write_dashboard() {
       <button data-act="update" title="Geänderte Einstellungen übernehmen (ohne Image-Download)">Update</button>
       <button data-act="full-update" title="Alle Images neu laden, Container mit neuem Image neu anlegen">Full-Update</button>
       <button data-act="doctor" title="rclone-Mount prüfen und automatisch reparieren">Doctor</button>
+      <button data-act="infinidysk-upgrade" id="ndup" hidden title="InfiniDysk 1.x → 2.x, Konfiguration wird übernommen">InfiniDysk 2.x</button>
+      <button data-act="infinidysk-rollback" id="ndrb" hidden title="Zurück zu InfiniDysk 1.x">InfiniDysk 1.x</button>
       <button id="logout" hidden>Abmelden</button>
     </div>
     <h2 class="sys" id="systitle" hidden>System</h2>
@@ -2670,7 +2681,8 @@ const $ = id => document.getElementById(id);
 const strip = t => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
 const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor',
                 'conf-migrate': 'Übernahme aus mediastack.conf', 'mediaserver-emby': 'Wechsel zu Emby',
-                'mediaserver-jellyfin': 'Wechsel zu Jellyfin' };
+                'mediaserver-jellyfin': 'Wechsel zu Jellyfin', 'infinidysk-upgrade': 'Upgrade auf InfiniDysk 2.x',
+                'infinidysk-rollback': 'Zurück zu InfiniDysk 1.x' };
 
 function setToken(t) {
   token = t;
@@ -2841,7 +2853,10 @@ async function run(action) {
   const warn = { 'self-update': 'Script von GitHub holen und danach ein Update ausführen?',
                  update: 'Update ausführen? Geänderte Einstellungen werden übernommen (ohne Image-Download).',
                  'full-update': 'Full-Update ausführen? Alle Images werden neu geladen, Container mit neuem Image neu angelegt.',
-                 doctor: 'Doctor ausführen? Gefundene Mount-Probleme werden automatisch repariert.' };
+                 doctor: 'Doctor ausführen? Gefundene Mount-Probleme werden automatisch repariert.',
+                 'infinidysk-upgrade': 'Upgrade auf InfiniDysk 2.x?\n\nInfiniDysk wird angehalten, die Konfiguration kopiert und von 2.x übernommen (1.x bleibt als Rückweg). ' +
+                   'rclone wird durch den eingebauten Mount ersetzt (Unraid: rclone bleibt). Schlägt die Prüfung danach fehl, läuft automatisch wieder 1.x. Streams sind kurz unterbrochen.',
+                 'infinidysk-rollback': 'Zurück zu InfiniDysk 1.x?\n\nEs gilt wieder die Konfiguration von vor dem Upgrade; was unter 2.x neu hinzukam, wird nicht übernommen.' };
   if (!confirm(warn[action])) return;
   try {
     const r = await withAuth(() => api('POST', '/run', { action }));
@@ -2859,6 +2874,7 @@ async function info() {
   const v = $('ver');
   if (r.update) { v.className = 'vers upd'; v.textContent = `Update verfügbar: ${r.local} → ${r.remote}`; }
   else { v.className = 'vers'; v.textContent = `Script ${r.local || '?'}` + (r.remote ? ' · aktuell' : ' · GitHub nicht erreichbar'); }
+  $('ndup').hidden = r.nd_ver === 2; $('ndrb').hidden = r.nd_ver !== 2;
   renderSystem(r.system);
   // Image-Updates
   const im = r.images || {}, upd = (im.items || []).filter(i => i.update);
@@ -3520,6 +3536,134 @@ host_mount() {
   return 1
 }
 
+# ---- InfiniDysk 2.x ---------------------------------------------------------------
+# Arr-Instanzen brauchen feste IDs, sonst legt 2.x sie bei jedem Start neu an
+ND2_ID_RADARR="6d656469-6173-4000-8000-000000000001"
+ND2_ID_SONARR="6d656469-6173-4000-8000-000000000002"
+nd_start2() {
+  mkdir -p "$APPDATA/infinidysk-2"
+  # Neuinstallation: Zugangsdaten selbst erzeugen; nach einem Upgrade sind es die übernommenen
+  [[ -n ${NZBDAV_API_KEY:-} ]] || { NZBDAV_API_KEY=$(genkey); save_secret NZBDAV_API_KEY "$NZBDAV_API_KEY"; }
+  [[ -n ${WEBDAV_USER:-} ]]    || { WEBDAV_USER=webdav;      save_secret WEBDAV_USER "$WEBDAV_USER"; }
+  [[ -n ${WEBDAV_PASS:-} ]]    || { WEBDAV_PASS=$(genkey);   save_secret WEBDAV_PASS "$WEBDAV_PASS"; }
+  local env=(-e "PUID=$PUID" -e "PGID=$PGID" -e "TZ=$TZ"
+             -e "INFINIDYSK__MOUNT__DIR=$MOUNT_CT"
+             -e "INFINIDYSK__SAB__API_KEY=$NZBDAV_API_KEY"
+             -e "INFINIDYSK__WEBDAV__USER=$WEBDAV_USER" -e "INFINIDYSK__WEBDAV__PASSWORD=$WEBDAV_PASS")
+  local vol=(-v "$APPDATA/infinidysk-2:/config") cats
+  # Admin-Konto nur, wenn noch keins existiert (Neuinstallation); mind. 8 Zeichen
+  (( ${#ADMIN_PASS} >= 8 )) && env+=(-e "INFINIDYSK_ADMIN_USERNAME=$ADMIN_USER" -e "INFINIDYSK_ADMIN_PASSWORD=$ADMIN_PASS")
+  cats=$(jq -nc --arg m "$CAT_MOVIES" --arg t "$CAT_TV" --arg a "$CAT_ADULT" --argjson w "$([[ $WHISPARR_ENABLED == true ]] && echo true || echo false)" \
+         '[$m, $t] + (if $w then [$a] else [] end) | unique')
+  env+=(-e "INFINIDYSK__SAB__CATEGORIES=$cats")
+  if [[ $INFINIDYSK_ARR == true ]]; then
+    env+=(-e "INFINIDYSK__ARR_INSTANCES=$(jq -nc --arg ra "http://$SERVER_IP:$P_RADARR" --arg rk "$KEY_RADARR" \
+               --arg sa "http://$SERVER_IP:$P_SONARR" --arg sk "$KEY_SONARR" --arg ir "$ND2_ID_RADARR" --arg is "$ND2_ID_SONARR" \
+               '[{id:$ir, name:"Radarr", profile:"radarr", url:$ra, api_key:$rk},
+                 {id:$is, name:"Sonarr", profile:"sonarr", url:$sa, api_key:$sk}]')"
+          -e 'INFINIDYSK__IMPORTS__LIBRARY_DIRS=[{"path":"/data/media","arr_path":"/data/media"}]')
+    vol+=(-v "$DATA/media:/data/media")
+  fi
+  if nd_fuse; then
+    # eingebauter FUSE-Mount; :rshared trägt ihn auf den Host und von dort in die Apps
+    vol+=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+          -v "$MOUNT_HOST:$MOUNT_CT:rshared")
+  else
+    env+=(-e INFINIDYSK__MOUNT__FUSE=false)
+    if [[ $RCLONE_RC == true ]]; then
+      env+=(-e INFINIDYSK__RCLONE_RC__ENABLED=true -e "INFINIDYSK__RCLONE_RC__URL=http://$SERVER_IP:$P_RCLONE_RC"
+            -e "INFINIDYSK__RCLONE_RC__FS=$RCLONE_REMOTE:" -e "INFINIDYSK__RCLONE_RC__USER=$RC_USER"
+            -e "INFINIDYSK__RCLONE_RC__PASSWORD=$RC_PASS")
+    fi
+  fi
+  run_ct infinidysk $P_INFINIDYSK "" -- \
+    "${env[@]}" -p "$P_INFINIDYSK:3000" "${vol[@]}" \
+    "$IMG_INFINIDYSK2"
+}
+
+# rclone abschalten, wenn InfiniDysk 2.x selbst mountet
+nd_stop_rclone() {
+  local did=0
+  if exists rclone-nzbdav; then remove_ct rclone-nzbdav; did=1; fi
+  if [[ $RCLONE_MODE == systemd ]] && { systemctl is-enabled -q mediastack-mount.service 2>/dev/null \
+                                        || systemctl is-active -q mediastack-mount.service 2>/dev/null; }; then
+    systemctl disable --now mediastack-mount.service >/dev/null 2>&1 || true; did=1
+  fi
+  if pgrep -f "rclone mount $RCLONE_REMOTE: $MOUNT_HOST" >/dev/null 2>&1 \
+     || awk -v m="$MOUNT_HOST" '$2==m && $3=="fuse.rclone"' /proc/mounts | grep -q .; then
+    host_unmount; did=1
+  fi
+  (( did )) && log "  rclone abgeschaltet – den Mount macht jetzt InfiniDysk"
+  return 0
+}
+
+# Mount von 2.x lösen (rclone-Mounts bleiben unangetastet)
+nd_release_mount() {
+  local i
+  for i in 1 2 3 4 5; do
+    awk -v m="$MOUNT_HOST" '$2==m && $3 ~ /^fuse/ && $3 != "fuse.rclone"' /proc/mounts | grep -q . || break
+    fusermount -uz "$MOUNT_HOST" 2>/dev/null || fusermount3 -uz "$MOUNT_HOST" 2>/dev/null || umount -l "$MOUNT_HOST" 2>/dev/null || true
+    sleep 1
+  done
+  return 0
+}
+
+nd_migrate() {
+  ND_FAIL=""
+  log "InfiniDysk 1.x → 2.x"
+  printf '    lade %s ' "$IMG_INFINIDYSK2"
+  docker pull -q "$IMG_INFINIDYSK2" >/dev/null 2>&1 || { echo; ND_FAIL="Image $IMG_INFINIDYSK2 nicht ladbar"; return 1; }
+  echo " ok"
+  if [[ -f $APPDATA/infinidysk/db.sqlite || -n $(ls -A "$APPDATA/infinidysk" 2>/dev/null) ]]; then
+    exists infinidysk && docker stop -t 60 infinidysk >/dev/null 2>&1
+    rm -rf "$APPDATA/infinidysk-2"
+    if ! cp -a "$APPDATA/infinidysk" "$APPDATA/infinidysk-2"; then
+      ND_FAIL="Kopieren der Konfiguration fehlgeschlagen"; docker start infinidysk >/dev/null 2>&1 || true; return 1
+    fi
+    log "  Konfiguration kopiert nach $APPDATA/infinidysk-2 (1.x bleibt unverändert)"
+    log "  Trockenlauf (import-report):"
+    local rc=0
+    docker run --rm -e "TZ=$TZ" -v "$APPDATA/infinidysk-2:/config" "$IMG_INFINIDYSK2" import-report 2>&1 \
+      | sed 's/^/      /' || rc=$?
+    if (( rc )); then
+      ND_FAIL="import-report meldet einen Fehler (Exit $rc)"; docker start infinidysk >/dev/null 2>&1 || true; return 1
+    fi
+  else
+    log "  keine 1.x-Daten – 2.x wird neu eingerichtet"
+  fi
+  echo 2 > "$STATE_DIR/infinidysk.ver"
+  if nd_fuse; then nd_stop_rclone; fi
+  return 0
+}
+
+# Nach dem ersten Start: WebDAV, Mount auf Host + in den Apps, ein Symlink lesbar
+nd_verify() {
+  ND_FAIL=""; local code c i l t
+  code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' -u "${WEBDAV_USER:-}:${WEBDAV_PASS:-}" \
+         -X PROPFIND -H 'Depth: 1' "$ND/" || true)
+  [[ $code == 207 ]] || { ND_FAIL="WebDAV-Login liefert HTTP ${code:-–}"; return 1; }
+  log "  WebDAV ok"
+  nd_fuse || return 0
+  for i in $(seq 1 40); do host_healthy && break; sleep 3; done
+  host_healthy || { ND_FAIL="Mount $MOUNT_HOST auf dem Host nicht sichtbar (/dev/fuse im Container verfügbar?)"; return 1; }
+  log "  Mount auf dem Host ok"
+  for c in radarr sonarr "$MS_CT"; do
+    exists "$c" && running "$c" || continue
+    timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>/dev/null | grep -q completed-symlinks && continue
+    docker restart "$c" >/dev/null; sleep 8
+    timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>/dev/null | grep -q completed-symlinks \
+      || { ND_FAIL="Mount in $c leer"; return 1; }
+  done
+  log "  Mount in den Apps ok"
+  l=$(find "$DATA/media" -type l -print -quit 2>/dev/null || true)
+  if [[ -n $l ]]; then
+    t=$(readlink "$l"); t=${t/#$MOUNT_CT/$MOUNT_HOST}
+    timeout 120 head -c 1048576 "$t" >/dev/null 2>&1 || { ND_FAIL="Bibliotheks-Symlink nicht lesbar: ${l#"$DATA"/media/}"; return 1; }
+    log "  Symlink lesbar: ${l#"$DATA"/media/}"
+  fi
+  return 0
+}
+
 # ---- Neustartfest: Hooks + go-Eintrag ----------------------------------------
 # 1. disks_mounted (nach dem Einhängen der Platten, VOR Docker): Mountpunkt
 #    als shared-Bind-Mount vorbereiten.
@@ -3588,7 +3732,7 @@ EOF
 # Status der Neustart-Absicherung (für doctor)
 boot_status_ok() {
   if [[ $PLATFORM != unraid ]]; then
-    if host_mode; then systemctl is-enabled -q mediastack-mount.service 2>/dev/null || return 1; fi
+    if host_mode && ! nd_fuse; then systemctl is-enabled -q mediastack-mount.service 2>/dev/null || return 1; fi
     if [[ $WATCHDOG_ENABLED == true ]]; then systemctl is-active -q mediastack-watchdog.timer 2>/dev/null || return 1; fi
     return 0
   fi
@@ -3685,10 +3829,12 @@ check_chain() {
     bad "WebDAV-Login fehlgeschlagen (HTTP $code)"
     FIX=fix_new_creds; FIX_DESC="WebDAV-Zugangsdaten neu eingeben"; return 1; fi
   if (( DAV_BACKEND )); then ok "WebDAV-Login (Backend-Port $P_WEBDAV)"
+  elif [[ $(nd_ver) == 2 ]]; then ok "WebDAV-Login (2.x, Port $P_INFINIDYSK)"
   else
     ok "WebDAV-Login (Port $P_INFINIDYSK)"
     (( DOC_QUIET )) || echo "  ${c_y}!${c_0} WebDAV läuft über den Frontend-Proxy (langsamer). Empfohlen: InfiniDysk-Port 8080 als Host-Port $P_WEBDAV veröffentlichen."
   fi
+  if ! nd_fuse; then
   if [[ $(conf_url) != "$DAV_URL" && -n $(conf_url) ]]; then
     bad "rclone nutzt $(conf_url), erwartet $DAV_URL"
     FIX=fix_rewrite_conf; FIX_DESC="rclone auf $DAV_URL umstellen und neu mounten"; return 1; fi
@@ -3725,6 +3871,7 @@ check_chain() {
     bad "rclone-nzbdav ist noch im alten Modus (Mount nur im Container)"
     FIX=fix_reinstall; FIX_DESC="Update ausführen (rclone-nzbdav wird neu angelegt)"; return 1; fi
   fi
+  fi   # ! nd_fuse
 
   if ! mountpoint -q "$MOUNT_HOST" \
      || ! findmnt -no PROPAGATION --target "$MOUNT_HOST" 2>/dev/null | head -1 | grep -q shared; then
@@ -3778,7 +3925,15 @@ fix_host_mount() {
   sleep 2
   fix_restart_apps radarr sonarr "$MS_CT"
 }
-fix_mount() { if host_mode; then fix_host_mount; else fix_propagation; fi; }
+# 2.x: Mount gehört zu InfiniDysk -> neu starten, warten, Apps neu starten
+fix_nd_mount() {
+  local i
+  docker restart infinidysk >/dev/null || return 1
+  for i in $(seq 1 40); do host_healthy && break; sleep 3; done
+  host_healthy || { dmsg "    InfiniDysk hat nicht gemountet – docker logs infinidysk"; return 1; }
+  fix_restart_apps radarr sonarr "$MS_CT"
+}
+fix_mount() { if nd_fuse; then fix_nd_mount; elif host_mode; then fix_host_mount; else fix_propagation; fi; }
 write_conf() { if [[ $RCLONE_MODE == plugin ]]; then write_plugin_remote; else write_rclone_conf; fi; }
 fix_rewrite_conf() { write_conf && fix_mount; }
 fix_install_plugin() {
@@ -3984,6 +4139,30 @@ EOF
       mv "$APPDATA/seerr" "$APPDATA/seerr.bak-$(date +%Y%m%d-%H%M)" && log "Seerr-Konfiguration gesichert"
     fi
     MEDIASERVER=$1; set_mediaserver_vars ;;
+  infinidysk-upgrade)
+    [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
+    [[ $(nd_ver) == 2 ]] && { log "InfiniDysk 2.x läuft bereits."; exit 0; }
+    cat <<EOF
+${c_b}InfiniDysk 1.x → 2.x${c_0}
+  • InfiniDysk wird angehalten, die Konfiguration nach $APPDATA/infinidysk-2 kopiert
+    (1.x bleibt unverändert in $APPDATA/infinidysk – das ist der Rückweg)
+  • Trockenlauf (import-report), dann übernimmt 2.x beim ersten Start Provider, Arr-Instanzen,
+    Kategorien, API-Key, Logins, Bibliothek, Verlauf und Queue
+$(if [[ $PLATFORM != unraid ]]; then echo "  • rclone wird abgeschaltet, InfiniDysk hängt $MOUNT_HOST selbst ein (FUSE)"
+  else echo "  • Unraid: rclone bleibt für den Mount, InfiniDysk 2.x liefert das WebDAV"; fi)
+  • Danach Prüfung (Mount, Symlink, WebDAV) – schlägt sie fehl, startet automatisch wieder 1.x
+  • Streams sind während der Umstellung kurz unterbrochen
+EOF
+    if [[ ${1:-} != --yes ]]; then read -rp "Fortfahren? [j/N] " a; [[ $a =~ ^[jJyY] ]] || exit 0; fi
+    ND_MIGRATE=1; APPLY=1; PULL=0 ;;
+  infinidysk-rollback)
+    [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
+    [[ $(nd_ver) == 2 ]] || { log "InfiniDysk 1.x läuft bereits."; exit 0; }
+    [[ -d $APPDATA/infinidysk ]] || die "Keine 1.x-Konfiguration in $APPDATA/infinidysk – Rückweg nicht möglich."
+    echo "Zurück zu InfiniDysk 1.x mit der Konfiguration von vor dem Upgrade."
+    echo "Was unter 2.x neu hinzukam (Downloads, Einstellungen), wird nicht übernommen."
+    if [[ ${1:-} != --yes ]]; then read -rp "Fortfahren? [j/N] " a; [[ $a =~ ^[jJyY] ]] || exit 0; fi
+    ND_ROLLBACK=1; APPLY=1; PULL=0 ;;
   whisparr)
     [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
     case "${1:-}" in
@@ -4047,6 +4226,8 @@ if (( PULL )); then
     # nur Images, die in dieser Konfiguration auch laufen
     case $v in
       IMG_JELLYFIN)  [[ $MS_CT == jellyfin ]] || continue ;;
+      IMG_INFINIDYSK)  [[ $(nd_ver) == 1 ]] || continue ;;
+      IMG_INFINIDYSK2) [[ $(nd_ver) == 2 ]] || continue ;;
       IMG_EMBY)      [[ $MS_CT == emby ]] || continue ;;
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
@@ -4168,13 +4349,45 @@ if [[ $INFINIDYSK_ARR == true ]]; then
   # Bibliothek unter demselben Pfad wie in Radarr/Sonarr (Symlinks → Reparatur)
   ND_VOL=(-v "$DATA/media:/data/media")
 fi
-run_ct infinidysk $P_INFINIDYSK "" -- \
-  "${LSIO_ENV[@]}" "${ND_ENV[@]}" \
-  -p $P_INFINIDYSK:3000 -p "127.0.0.1:$P_WEBDAV:8080" \
-  -v "$APPDATA/infinidysk:/config" "${ND_VOL[@]}" \
-  "$IMG_INFINIDYSK"
-
+nd_start1() {
+  run_ct infinidysk $P_INFINIDYSK "" -- \
+    "${LSIO_ENV[@]}" "${ND_ENV[@]}" \
+    -p $P_INFINIDYSK:3000 -p "127.0.0.1:$P_WEBDAV:8080" \
+    -v "$APPDATA/infinidysk:/config" "${ND_VOL[@]}" \
+    "$IMG_INFINIDYSK"
+}
 ND="http://$SERVER_IP:$P_INFINIDYSK"
+ND_MIGRATE=${ND_MIGRATE:-0}; ND_ROLLBACK=${ND_ROLLBACK:-0}; ND_MIGRATED=0
+if (( ND_ROLLBACK )); then
+  log "InfiniDysk: zurück zu 1.x"
+  exists infinidysk && remove_ct infinidysk
+  nd_release_mount
+  echo 1 > "$STATE_DIR/infinidysk.ver"; MOUNT_FIXED=1     # Apps sehen den rclone-Mount erst nach Neustart
+  notify "InfiniDysk" "zurück auf 1.x"
+fi
+if (( ND_MIGRATE )) && [[ $(nd_ver) == 1 ]]; then
+  if nd_migrate; then ND_MIGRATED=1
+  else warn "Upgrade abgebrochen – InfiniDysk 1.x bleibt"; notify "InfiniDysk-Upgrade abgebrochen" "${ND_FAIL:-siehe Protokoll}" 3; fi
+fi
+if [[ $(nd_ver) == 2 ]]; then
+  nd_start2
+  if (( ND_MIGRATED )); then
+    # erster Start: 2.x importiert die 1.x-Daten (bis zu 10 Min.)
+    if ! wait_http "$ND/healthz" 900 || ! nd_verify; then
+      warn "2.x-Prüfung fehlgeschlagen: ${ND_FAIL:-unbekannt} – zurück zu 1.x"
+      docker logs --tail 15 infinidysk 2>&1 | sed 's/^/      /' >&2 || true
+      remove_ct infinidysk; nd_release_mount
+      echo 1 > "$STATE_DIR/infinidysk.ver"; MOUNT_FIXED=1
+      notify "InfiniDysk-Upgrade fehlgeschlagen" "${ND_FAIL:-unbekannt} – 1.x läuft wieder" 3
+      nd_start1
+    else
+      log "InfiniDysk 2.x läuft – 1.x-Konfiguration bleibt als Rückweg in $APPDATA/infinidysk"; MOUNT_FIXED=1
+      notify "InfiniDysk" "Upgrade auf 2.x erfolgreich"
+    fi
+  fi
+else
+  nd_start1
+fi
 wait_http "$ND" || die "InfiniDysk antwortet nicht – Logs: docker logs infinidysk"
 
 if [[ -z ${NZBDAV_API_KEY:-} || -z ${WEBDAV_USER:-} || -z ${WEBDAV_PASS:-} ]]; then
@@ -4201,6 +4414,8 @@ fi
 detect_dav
 if (( DAV_BACKEND )); then
   log "WebDAV über Backend-Port: $DAV_URL"
+elif [[ $(nd_ver) == 2 ]]; then
+  log "WebDAV (2.x): $DAV_URL"
 else
   warn "WebDAV läuft über Port $P_INFINIDYSK (Frontend-Proxy, langsamer)."
   warn "  Empfohlen: in InfiniDysk Container-Port 8080 als Host-Port $P_WEBDAV veröffentlichen"
@@ -4215,7 +4430,15 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -u "$WEBDAV_USER:$WEBDAV_PASS" -X 
 
 # ------------------------------- 5. rclone-Mount -----------------------------
 RC_DIR="$APPDATA/rclone-nzbdav"
-if host_mode; then
+if nd_fuse; then
+  log "Mount: eingebaut in InfiniDysk 2.x ($MOUNT_HOST)"
+  nd_stop_rclone
+  if ! (( ND_MIGRATED )); then
+    printf '    warte auf Mount '
+    for i in $(seq 1 40); do host_healthy && { echo " ok"; break; }; printf '.'; sleep 3; done
+    host_healthy || { echo; warn "Mount nicht sichtbar – docker logs infinidysk"; }
+  fi
+elif host_mode; then
   if exists rclone-nzbdav; then log "Entferne Container rclone-nzbdav ($RCLONE_MODE-Modus)"; remove_ct rclone-nzbdav; fi
   if [[ $RCLONE_MODE == plugin ]]; then
     log "rclone über das Unraid-Plugin"
@@ -4269,7 +4492,7 @@ for i in $(seq 1 40); do
     warn "Radarr/Sonarr/Jellyfin laufen weiter, Streams gehen aber erst mit Mount."
   fi
 done
-fi   # RCLONE_MODE
+fi   # nd_fuse / RCLONE_MODE
 
 # Container, die vor der Korrektur liefen, sehen den Mount erst nach Neustart
 if (( MOUNT_FIXED )); then

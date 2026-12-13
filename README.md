@@ -235,6 +235,21 @@ So funktioniert die Einstellungsseite:
 - **deSEC-Token**: braucht Schreibrecht für `_acme-challenge.<Stamm-Subdomain>` (TXT), bei automatischen A-Records auch für deren Namen. Ohne Policies hat der Token vollen Zugriff.
 - Das Dashboard ist über seine HTTPS-Adresse samt Knöpfen erreichbar, die App-Links zeigen auf die HTTPS-Adressen. Zoraxy läuft unabhängig daneben.
 
+## InfiniDysk 2.x (Upgrade)
+
+Standard ist weiterhin InfiniDysk 1.x. Den Umstieg auf 2.x (Neuentwicklung in Rust, Image `infinidysk-next`, ein Port, eingebauter FUSE-Mount) startest du im Dashboard unter *System → InfiniDysk 2.x* oder mit `bash mediastack.sh infinidysk-upgrade`.
+
+**Ablauf (automatisch):**
+1. InfiniDysk wird angehalten, `appdata/infinidysk` nach `appdata/infinidysk-2` kopiert. Die 1.x-Daten bleiben unverändert und sind der Rückweg.
+2. Trockenlauf mit `import-report`, die Ausgabe steht im Protokoll. Meldet er einen Fehler, bleibt 1.x.
+3. **Debian/Ubuntu:** rclone (Dienst bzw. Container) wird abgeschaltet, InfiniDysk 2.x hängt `MOUNT_HOST` selbst ein (`/dev/fuse`, `SYS_ADMIN`). **Unraid:** rclone bleibt, weil ein Mount aus einem Container dort nicht zuverlässig auf dem Host ankommt. 2.x liefert dann nur das WebDAV.
+4. 2.x startet und übernimmt beim ersten Start Provider, Arr-Instanzen, Kategorien, API-Key, WebDAV- und Admin-Login, Bibliothek, Verlauf und Queue (bis zu 10 Min.).
+5. Prüfung: WebDAV-Login, Mount auf dem Host und in Radarr/Sonarr/Mediaserver, ein Bibliotheks-Symlink lesbar. Schlägt etwas fehl, läuft automatisch wieder 1.x mit rclone, und Gotify meldet den Grund.
+
+Radarr/Sonarr und AIOStreams nutzen weiter denselben Port, der API-Key bleibt. Arr-Instanzen und Bibliotheksordner setzt das Script per `INFINIDYSK__…`-Variablen (im UI gesperrt). Die Queue-Regeln von 1.x gibt es in 2.x so nicht mehr, 2.x räumt hängende Imports selbst auf (`arr.queue_management`).
+
+**Zurück:** *System → InfiniDysk 1.x* oder `bash mediastack.sh infinidysk-rollback`. Dann gilt wieder der Stand von vor dem Upgrade, was unter 2.x hinzukam, wird nicht übernommen.
+
 ## Benachrichtigungen (Gotify)
 
 ```bash
