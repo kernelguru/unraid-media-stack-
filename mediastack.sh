@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.3.6"
+SCRIPT_VERSION="4.4.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -71,6 +71,11 @@ THEME_SERIES=true
 THEME_MOVIES=true
 # Lautheit der geladenen Themes angleichen (LUFS, z. B. -16 lauter, -24 leiser; off = aus)
 THEME_LOUDNESS=-20
+# Theme-Videos (backdrops/theme.mp4): 4 kurze Ausschnitte aus dem Film bzw. der ersten Folge
+# einer Serie, nachts im Zeitfenster, leise (1 Kern, GPU wenn möglich), pausiert bei laufenden Streams
+THEME_VIDEOS=false
+THEME_VIDEOS_PER_NIGHT=20
+THEME_VIDEOS_WINDOW="02:00-05:30"
 
 # Hardware-Beschleunigung für den Mediaserver (Jellyfin):
 #   auto  = erkennen (NVIDIA mit Docker-Runtime → nvenc, Intel → qsv, AMD → vaapi)
@@ -269,7 +274,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
               INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED THEME_MUSIC THEME_SERIES 
-              THEME_MOVIES THEME_LOUDNESS PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
+              THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
               P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
@@ -311,7 +316,7 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-themes aiostreams nzbhydra2 seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
+CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -505,6 +510,8 @@ write_default_conf() {
 #THEME_MUSIC=$THEME_MUSIC                  # theme.mp3 für Filme/Serien laden
 #THEME_SERIES=$THEME_SERIES  THEME_MOVIES=$THEME_MOVIES
 #THEME_LOUDNESS=$THEME_LOUDNESS           # Lautheit in LUFS, off = unverändert
+#THEME_VIDEOS=$THEME_VIDEOS                # backdrops/theme.mp4 aus eigenen Filmen/Serien erzeugen
+#THEME_VIDEOS_PER_NIGHT=$THEME_VIDEOS_PER_NIGHT  THEME_VIDEOS_WINDOW="$THEME_VIDEOS_WINDOW"
 #LANG_CODE="$LANG_CODE"
 #COUNTRY_CODE="$COUNTRY_CODE"
 #JELLYFIN_HWACCEL="$JELLYFIN_HWACCEL" # auto | none | qsv | vaapi | nvenc
@@ -827,6 +834,7 @@ CHECK = {
     "url": r"^$|^https?://[^\s'\"|;]{1,300}$",
     "secret": r"^[^\s'\"\\|;]{0,300}$",
     "loudness": r"^(off|-?\d{1,2}(\.\d)?)$",
+    "window": r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$",
     "words": r"^[a-z0-9 _-]{0,300}$",
     "tz": r"^[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}$",
     "lang": r"^[a-z]{2}$",
@@ -1177,7 +1185,7 @@ class H(BaseHTTPRequestHandler):
             ps = proxy_status()
             if ps:
                 system["mediastack-proxy"] = ps
-            for c in ("mediastack-themes", "mediastack-agent"):
+            for c in ("mediastack-themes", "mediastack-backdrops", "mediastack-agent"):
                 st, info = docker("GET", f"/containers/{c}/json")
                 if st == 200 and isinstance(info, dict):
                     system[c] = {"running": info.get("State", {}).get("Running", False),
@@ -1185,6 +1193,11 @@ class H(BaseHTTPRequestHandler):
             try:
                 if "mediastack-themes" in system:
                     system["mediastack-themes"]["summary"] = json.load(open("/themes/summary.json"))
+            except (OSError, ValueError):
+                pass
+            try:
+                if "mediastack-backdrops" in system:
+                    system["mediastack-backdrops"]["summary"] = json.load(open("/themes/backdrops-summary.json"))
             except (OSError, ValueError):
                 pass
             return self.send(200, {"system": system,
@@ -1275,6 +1288,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True, "self": True})
             if c not in CONF["containers"]:
                 return self.send(400, {"error": "unbekannter Container"})
+            if c == "mediastack-backdrops":    # kein Neustart: Lauf außerhalb des Zeitfensters anstoßen
+                st, ex = docker("POST", f"/containers/{c}/exec",
+                                {"Cmd": ["touch", "/state/backdrops.run-now"], "AttachStdout": False, "AttachStderr": False})
+                if st == 201 and isinstance(ex, dict):
+                    st, r = docker("POST", f"/exec/{ex['Id']}/start", {"Detach": True})
+                    if st in (200, 204):
+                        return self.send(200, {"ok": True})
+                return self.send(500, {"error": "Lauf konnte nicht gestartet werden"})
             st, r = docker("POST", f"/containers/{c}/restart?t=30")
             return self.send(200, {"ok": True}) if st == 204 else self.send(500, {"error": str(r)})
         self.send(404, {"error": "unbekannt"})
@@ -1540,6 +1561,29 @@ PYAGENT
   "type": "loudness",
   "help": "z. B. -20, off = unverändert",
   "effect": "Themes werden neu angeglichen"
+ },
+ {
+  "key": "THEME_VIDEOS",
+  "group": "Add-ons",
+  "label": "Theme-Videos",
+  "type": "bool",
+  "help": "kurze Hintergrund-Videos aus Filmen und Serien (Detailseite)",
+  "effect": "Container wird angelegt/entfernt"
+ },
+ {
+  "key": "THEME_VIDEOS_PER_NIGHT",
+  "group": "Add-ons",
+  "label": "… Titel pro Nacht",
+  "type": "int", "min": 1, "max": 500,
+  "effect": "Theme-Video-Job"
+ },
+ {
+  "key": "THEME_VIDEOS_WINDOW",
+  "group": "Add-ons",
+  "label": "… Zeitfenster",
+  "type": "window",
+  "help": "z. B. 02:00-05:30",
+  "effect": "Theme-Video-Job"
  },
  {
   "key": "PROXY_ENABLED",
@@ -2686,6 +2730,8 @@ const SYS = {
                          btn: '↻ Neu starten', ask: 'Proxy neu starten? (neuer Zertifikatsversuch)' },
   'mediastack-themes': { name: 'Theme-Musik', desc: 'theme.mp3 für Filme und Serien', icon: 'icons/music.svg',
                          btn: '♪ Jetzt scannen', ask: 'Theme-Scan jetzt starten?' },
+  'mediastack-backdrops': { name: 'Theme-Videos', desc: 'Hintergrund-Videos aus Filmen und Serien', icon: '',
+                         btn: '▶ Jetzt starten', ask: 'Theme-Videos jetzt erzeugen (ohne Zeitfenster, max. Titel pro Nacht)?' },
   'mediastack-agent':  { name: 'Dashboard-Agent', desc: 'Aktionen, Versions- und Image-Check', icon: '',
                          btn: '↻ Neu starten', ask: 'Agent neu starten? Du musst dich danach neu anmelden.' },
 };
@@ -2709,7 +2755,12 @@ function renderSystem(sys) {
     el.querySelector('.desc').textContent = d.desc;
     let txt = s.running ? 'läuft' : 'gestoppt';
     const sm = s.summary;
-    if (sm) txt = `Letzter Lauf ${ago(sm.t)} · ${sm.present + sm.new} Themes · ${sm.none} ohne Theme` +
+    if (sm && c === 'mediastack-backdrops') {
+      const lr = sm.last_run;
+      txt = `${sm.present} von ${sm.total} mit Video · ${sm.gpu ? 'GPU' : 'CPU'} · nachts ${sm.window}, max. ${sm.per_night}` +
+            (lr ? ` · letzter Lauf ${ago(lr.t)}: ${lr.new} neu, ${lr.open} offen` : ' · noch kein Lauf') +
+            (sm.error ? ` · ${sm.error} Fehler` : '');
+    } else if (sm) txt = `Letzter Lauf ${ago(sm.t)} · ${sm.present + sm.new} Themes · ${sm.none} ohne Theme` +
                   (sm.error ? ` · ${sm.error} Fehler` : '') + (sm.missing ? ` · ${sm.missing} Ordner fehlen` : '');
     else if (s.started && s.running) txt = 'läuft seit ' + new Date(s.started).toLocaleString('de-DE');
     if (c === 'mediastack-proxy') {
@@ -4000,7 +4051,7 @@ if (( PULL )); then
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
       IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
-      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $NZBHYDRA_ENABLED == true ]] || continue ;;
+      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true ]] || continue ;;
       IMG_NZBHYDRA) [[ $NZBHYDRA_ENABLED == true ]] || continue ;;
       IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
       IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
@@ -5066,6 +5117,384 @@ PYTHEMES
   log "  Serien: ${THEME_SERIES} · Filme: ${THEME_MOVIES} · Log: docker logs mediastack-themes"
 elif exists mediastack-themes; then
   remove_ct mediastack-themes
+fi
+
+# ------------------------------ 9b2. Theme-Videos -----------------------------
+BACKDROPS_APP="$STATE_DIR/backdrops-app"
+if [[ $THEME_VIDEOS == true ]]; then
+  log "Theme-Videos"
+  mkdir -p "$BACKDROPS_APP" "$THEMES_STATE"; chmod 700 "$BACKDROPS_APP"
+  cat > "$BACKDROPS_APP/backdrops.py" <<'PYBACKDROPS'
+#!/usr/bin/env python3
+# mediastack-backdrops: kurze Hintergrund-Videos (backdrops/theme.mp4) aus dem eigenen Film bzw. der
+# ersten Folge einer Serie. Emby/Jellyfin spielen sie auf der Detailseite ab.
+# Leise: nachts im Zeitfenster, ein Titel nach dem anderen, 1 CPU-Kern, GPU (VAAPI) zum Dekodieren wenn möglich,
+# wartet, solange jemand im Mediaserver schaut.
+import json, os, shutil, subprocess, tempfile, time, urllib.request
+
+CONF = json.load(open(os.environ.get("BACKDROPS_CONF", "/app/backdrops.json")))
+STATE, SUMMARY, RUN_NOW = "/state/backdrops.json", "/state/backdrops-summary.json", "/state/backdrops.run-now"
+CLIPS = (0.15, 0.30, 0.45, 0.60)      # Positionen in der Laufzeit (Ende wegen Spoilern/Abspann nicht)
+CLIP_LEN, FADE, WIDTH, MIN_LEN = 3.0, 0.5, 960, 120
+RETRY_ERR, RETRY_NONE = 7 * 86400, 60 * 86400
+PAUSE = 60
+VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts")
+DEV = "/dev/dri/renderD128"
+
+
+def log(*a):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def jget(url, headers=None):
+    h = {"User-Agent": "mediastack-backdrops/1.0"}
+    h.update(headers or {})
+    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:
+        return json.load(r)
+
+
+def arr(app, path):
+    return jget(CONF[app] + "/api/v3" + path, {"X-Api-Key": CONF[app + "_key"]})
+
+
+def load_state():
+    try:
+        return json.load(open(STATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_json(path, data):
+    tmp = path + ".tmp"
+    json.dump(data, open(tmp, "w"), indent=1)
+    os.replace(tmp, path)
+
+
+# ---- Zeitfenster ------------------------------------------------------------------
+def _mins(hm):
+    h, m = hm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def night_id():
+    """Datum, an dem das aktuelle Zeitfenster begann (Fenster über Mitternacht zählt zum Vortag)."""
+    a, b = (_mins(x) for x in CONF["window"].split("-"))
+    t = time.localtime(); now = t.tm_hour * 60 + t.tm_min
+    back = 86400 if a > b and now < b else 0
+    return time.strftime("%Y-%m-%d", time.localtime(time.time() - back))
+
+
+def in_window():
+    a, b = (_mins(x) for x in CONF["window"].split("-"))
+    t = time.localtime(); now = t.tm_hour * 60 + t.tm_min
+    return a <= now < b if a < b else (now >= a or now < b)
+
+
+# ---- läuft gerade ein Stream? ---------------------------------------------------------
+def streaming():
+    ms = CONF.get("mediaserver")
+    if not ms or not ms.get("key"):
+        return False
+    try:
+        if ms["type"] == "emby":
+            s = jget(ms["url"] + "/emby/Sessions", {"X-Emby-Token": ms["key"]})
+        else:
+            s = jget(ms["url"] + "/Sessions?activeWithinSeconds=120",
+                     {"Authorization": f'MediaBrowser Token="{ms["key"]}"'})
+        return any(x.get("NowPlayingItem") and (x.get("NowPlayingItem", {}).get("MediaType") or "Video") != "Audio"
+                   for x in s)
+    except Exception:
+        return False          # im Zweifel nicht blockieren
+
+
+def refresh_library():
+    ms = CONF.get("mediaserver")
+    if not ms or not ms.get("key"):
+        return
+    try:
+        if ms["type"] == "emby":
+            req = urllib.request.Request(ms["url"] + "/emby/Library/Refresh", method="POST",
+                                         headers={"X-Emby-Token": ms["key"]})
+        else:
+            req = urllib.request.Request(ms["url"] + "/Library/Refresh", method="POST",
+                                         headers={"Authorization": f'MediaBrowser Token="{ms["key"]}"'})
+        urllib.request.urlopen(req, timeout=30).close()
+        log("Bibliothek wird aktualisiert")
+    except Exception as e:
+        log("Bibliothek aktualisieren fehlgeschlagen:", e)
+
+
+# ---- Titel sammeln (neueste zuerst) ------------------------------------------------------
+def items():
+    out = []
+    if CONF.get("movies"):
+        try:
+            for m in arr("radarr", "/movie"):
+                f = m.get("movieFile") or {}
+                if m.get("hasFile") and f.get("path") and m.get("path"):
+                    out.append({"key": f"movie:{m.get('tmdbId')}", "title": m.get("title"), "dir": m["path"],
+                                "file": f["path"], "added": f.get("dateAdded") or m.get("added") or ""})
+        except Exception as e:
+            log("Radarr nicht erreichbar:", e)
+    if CONF.get("series"):
+        try:
+            for s in arr("sonarr", "/series"):
+                if (s.get("statistics") or {}).get("episodeFileCount", 0) and s.get("path"):
+                    out.append({"key": f"tv:{s.get('tvdbId')}", "title": s.get("title"), "dir": s["path"],
+                                "series_id": s["id"], "added": s.get("added") or ""})
+        except Exception as e:
+            log("Sonarr nicht erreichbar:", e)
+    out.sort(key=lambda x: x["added"], reverse=True)
+    return out
+
+
+def first_episode(series_id):
+    """Datei der ersten vorhandenen regulären Folge (S01E01 bevorzugt, keine Specials)."""
+    eps = [e for e in arr("sonarr", f"/episode?seriesId={series_id}") if e.get("hasFile") and e.get("episodeFileId")]
+    eps.sort(key=lambda e: (e.get("seasonNumber", 0) == 0, e.get("seasonNumber", 0), e.get("episodeNumber", 0)))
+    if not eps:
+        return None
+    return arr("sonarr", f"/episodefile/{eps[0]['episodeFileId']}").get("path")
+
+
+def has_backdrop(d):
+    bd = os.path.join(d, "backdrops")
+    try:
+        return any(n.lower().endswith(VIDEO_EXT) for n in os.listdir(bd))
+    except OSError:
+        return False
+
+
+# ---- ffmpeg ---------------------------------------------------------------------------
+def run(cmd, timeout=900):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, preexec_fn=lambda: os.nice(19))
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr.strip().splitlines() or [f"Exit {r.returncode}"])[-1][:200])
+    return r.stdout
+
+
+def probe(path):
+    j = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                        "stream=width,height,color_transfer,pix_fmt:format=duration", "-of", "json", path], 300))
+    s = (j.get("streams") or [{}])[0]
+    return {"dur": float(j.get("format", {}).get("duration") or 0), "w": s.get("width") or 0, "h": s.get("height") or 0,
+            "trc": s.get("color_transfer") or "", "ten": "10" in (s.get("pix_fmt") or "")}
+
+
+def filters_available():
+    try:
+        out = run(["ffmpeg", "-hide_banner", "-filters"], 60)
+        return {"zscale": " zscale " in out, "xfade": " xfade " in out}
+    except Exception:
+        return {"zscale": False, "xfade": False}
+
+
+def vaapi_ok():
+    if not os.path.exists(DEV):
+        return False
+    try:
+        run(["ffmpeg", "-hide_banner", "-v", "error", "-init_hw_device", f"vaapi=va:{DEV}",
+             "-f", "lavfi", "-i", "nullsrc=s=64x64:d=0.1", "-f", "null", "-"], 60)
+        return True
+    except Exception:
+        return False
+
+
+FILT, GPU = {}, False
+
+
+def clip(src, info, t, out, gpu):
+    h = max(2, round(WIDTH * info["h"] / info["w"] / 2) * 2) if info["w"] else 540
+    hdr = info["trc"] in ("smpte2084", "arib-std-b67")
+    tone = ""
+    if hdr and FILT.get("zscale"):
+        tone = (f",zscale=tin={info['trc']}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,"
+                "zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+    tail = f"{tone},fps=24,format=yuv420p,setsar=1"
+    base = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-threads", "1", "-filter_threads", "1"]
+    if gpu:
+        fmt = "p010" if info["ten"] else "nv12"
+        cmd = base + ["-hwaccel", "vaapi", "-hwaccel_device", DEV, "-hwaccel_output_format", "vaapi",
+                      "-ss", f"{t:.2f}", "-t", f"{CLIP_LEN}", "-i", src, "-an", "-sn", "-dn",
+                      "-vf", f"scale_vaapi=w={WIDTH}:h={h}:format={fmt},hwdownload,format={fmt}{'le' if fmt == 'p010' else ''}{tail}"]
+    else:
+        cmd = base + ["-ss", f"{t:.2f}", "-t", f"{CLIP_LEN}", "-i", src, "-an", "-sn", "-dn",
+                      "-vf", f"scale={WIDTH}:{h}:flags=bilinear{tail}"]
+    run(cmd + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-x264-params", "threads=1", out])
+
+
+def make_backdrop(src, dest_dir):
+    info = probe(src)
+    if info["dur"] < MIN_LEN:
+        return "none", "zu kurz"
+    with tempfile.TemporaryDirectory(dir="/state") as d:
+        parts, gpu_used = [], False
+        for i, p in enumerate(CLIPS):
+            out = os.path.join(d, f"c{i}.mp4")
+            for gpu in ((True, False) if GPU else (False,)):
+                try:
+                    clip(src, info, info["dur"] * p, out, gpu)
+                    if os.path.getsize(out) > 2000:
+                        parts.append(out); gpu_used |= gpu
+                    break
+                except Exception as e:
+                    err = e
+            else:
+                log(f"  Ausschnitt {i + 1} fehlgeschlagen: {err}")
+        if len(parts) < 2:
+            return "error", "keine Ausschnitte (Datei nicht lesbar?)"
+        durs = [float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f], 60))
+                for f in parts]
+        final = os.path.join(d, "theme.mp4")
+        inp = sum((["-i", f] for f in parts), [])
+        if FILT.get("xfade"):
+            chain, prev, off = [], "[0:v]", 0.0
+            for i in range(1, len(parts)):
+                off += durs[i - 1] - FADE
+                chain.append(f"{prev}[{i}:v]xfade=transition=fade:duration={FADE}:offset={off:.2f}[x{i}]")
+                prev = f"[x{i}]"
+            total = sum(durs) - FADE * (len(parts) - 1)
+            chain.append(f"{prev}fade=t=in:d={FADE},fade=t=out:st={total - FADE:.2f}:d={FADE},format=yuv420p[v]")
+        else:
+            chain = ["".join(f"[{i}:v]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0,format=yuv420p[v]"]
+        run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-threads", "1", "-filter_threads", "1"] + inp +
+            ["-filter_complex", ";".join(chain), "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "26", "-x264-params", "threads=1", "-movflags", "+faststart", final])
+        bd = os.path.join(dest_dir, "backdrops")
+        os.makedirs(bd, exist_ok=True)
+        part = os.path.join(bd, ".theme.mp4.part")
+        shutil.copyfile(final, part); os.chmod(part, 0o644)
+        for p in (bd, part):
+            try:
+                os.chown(p, CONF["puid"], CONF["pgid"])
+            except OSError:
+                pass
+        os.replace(part, os.path.join(bd, "theme.mp4"))
+        return "ok", "GPU" if gpu_used else "CPU"
+
+
+# ---- Ablauf -------------------------------------------------------------------------------
+def due(e):
+    if not e or e["s"] == "ok":
+        return not e
+    return time.time() - e["t"] > (RETRY_NONE if e["s"] == "none" else RETRY_ERR)
+
+
+def write_summary(st, total, present, last=None):
+    vals = list(st.values())
+    old = {}
+    try:
+        old = json.load(open(SUMMARY))
+    except (OSError, ValueError):
+        pass
+    summ = {"t": time.time(), "total": total, "present": present,
+            "none": sum(1 for e in vals if e["s"] == "none"), "error": sum(1 for e in vals if e["s"] == "error"),
+            "errors": [{"title": e.get("title"), "why": e.get("why", "")} for e in vals if e["s"] == "error"][:30],
+            "gpu": GPU, "window": CONF["window"], "per_night": CONF["per_night"],
+            "last_run": last or old.get("last_run")}
+    save_json(SUMMARY, summ)
+
+
+def scan(st):
+    todo, present, total = [], 0, 0
+    for it in items():
+        if not os.path.isdir(it["dir"]):
+            continue
+        total += 1
+        if has_backdrop(it["dir"]):
+            present += 1
+        elif due(st.get(it["key"])):
+            todo.append(it)
+    return todo, present, total
+
+
+def night(st, forced):
+    todo, present, total = scan(st)
+    log(f"{'Manueller' if forced else 'Nächtlicher'} Lauf: {len(todo)} offen, {present} von {total} haben ein Video")
+    done = new = 0
+    for it in todo:
+        if done >= CONF["per_night"] or (not forced and not in_window()):
+            break
+        while streaming():                     # niemanden beim Schauen stören
+            if not forced and not in_window():
+                break
+            time.sleep(60)
+        if not forced and not in_window():
+            break
+        t0 = time.time()
+        try:
+            src = it.get("file") or first_episode(it["series_id"])
+            if not src:
+                res, why = "none", "keine Folge vorhanden"
+            else:
+                res, why = make_backdrop(src, it["dir"])
+        except Exception as e:
+            res, why = "error", str(e)[:200]
+        st[it["key"]] = {"s": res, "t": time.time(), "title": it["title"]}
+        if res == "ok":
+            new += 1; present += 1
+            log(f"▶ {it['title']} ({why}, {int(time.time() - t0)} s)")
+        else:
+            st[it["key"]]["why"] = why
+            log(f"✘ {it['title']}: {why}")
+        save_json(STATE, st)
+        done += 1
+        write_summary(st, total, present)
+        time.sleep(PAUSE)
+    write_summary(st, total, present, {"t": time.time(), "new": new, "open": max(0, len(todo) - done)})
+    log(f"Lauf fertig: {new} neu · {present} von {total} haben ein Video · {max(0, len(todo) - done)} offen")
+    if new:
+        refresh_library()
+
+
+def main():
+    global FILT, GPU
+    os.nice(19)
+    FILT, GPU = filters_available(), vaapi_ok()
+    log(f"Start · Zeitfenster {CONF['window']} · max. {CONF['per_night']} pro Nacht · "
+        f"{'GPU (VAAPI)' if GPU else 'nur CPU'} · Tonemapping {'ja' if FILT.get('zscale') else 'nein'}")
+    st, last_night = load_state(), None
+    try:
+        _, present, total = scan(st); write_summary(st, total, present)
+    except Exception as e:
+        log("Erster Überblick fehlgeschlagen:", e)
+    while True:
+        forced = os.path.exists(RUN_NOW)
+        today = night_id()
+        if forced or (in_window() and last_night != today):
+            if forced:
+                os.remove(RUN_NOW)
+            else:
+                last_night = today
+            try:
+                night(st, forced)
+            except Exception as e:
+                log("Lauf abgebrochen:", e)
+        time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()
+PYBACKDROPS
+  [[ $THEME_VIDEOS_WINDOW =~ ^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || THEME_VIDEOS_WINDOW="02:00-05:30"
+  [[ $THEME_VIDEOS_PER_NIGHT =~ ^[0-9]{1,3}$ && $THEME_VIDEOS_PER_NIGHT -gt 0 ]] || THEME_VIDEOS_PER_NIGHT=20
+  jq -n --arg ra "http://$SERVER_IP:$P_RADARR" --arg rk "$KEY_RADARR" \
+        --arg sa "http://$SERVER_IP:$P_SONARR" --arg sk "$KEY_SONARR" \
+        --arg mu "http://$SERVER_IP:$P_JELLYFIN" --arg mt "$MS_CT" --arg mk "${JF_KEY:-}" \
+        --argjson pu "$PUID" --argjson pg "$PGID" --arg w "$THEME_VIDEOS_WINDOW" --argjson n "$THEME_VIDEOS_PER_NIGHT" \
+     '{radarr:$ra, radarr_key:$rk, sonarr:$sa, sonarr_key:$sk, puid:$pu, pgid:$pg, movies:true, series:true,
+       window:$w, per_night:$n, mediaserver:{url:$mu, type:$mt, key:$mk}}' > "$BACKDROPS_APP/backdrops.json.tmp" \
+     && chmod 600 "$BACKDROPS_APP/backdrops.json.tmp" && mv -f "$BACKDROPS_APP/backdrops.json.tmp" "$BACKDROPS_APP/backdrops.json"
+  _bsig=$(cat "$BACKDROPS_APP/backdrops.py" "$BACKDROPS_APP/backdrops.json" | md5sum | cut -c1-12)
+  _bhw=(); [[ -e /dev/dri/renderD128 ]] && _bhw=(--device /dev/dri)   # Intel/AMD: Dekodieren per VAAPI
+  run_ct mediastack-backdrops "" "$ICON/python.png" -- \
+    -e "BACKDROPS_SIG=$_bsig" -e "TZ=$TZ" --cpus 1 --cpu-shares 128 "${_bhw[@]}" \
+    -v "$BACKDROPS_APP:/app:ro" -v "$THEMES_STATE:/state" -v "$DATA/media:/data/media" \
+    -v "$MOUNT_HOST:$MOUNT_CT:ro,rslave" \
+    "$IMG_AGENT" sh -c 'apk add --no-cache -q ffmpeg && (apk add --no-cache -q intel-media-driver mesa-va-gallium 2>/dev/null || true) && exec python3 -u /app/backdrops.py'
+  log "  nachts $THEME_VIDEOS_WINDOW, max. $THEME_VIDEOS_PER_NIGHT Titel · $([[ ${#_bhw[@]} -gt 0 ]] && echo "GPU (VAAPI) wenn möglich" || echo "nur CPU") · Log: docker logs mediastack-backdrops"
+elif exists mediastack-backdrops; then
+  remove_ct mediastack-backdrops
 fi
 
 # ------------------------------ 9c. NZBHydra2 --------------------------------

@@ -272,6 +272,17 @@ Der Container `mediastack-themes` prüft stündlich alle Serien (Sonarr) und Fil
 - **Lautheit:** Alle geladenen Themes werden mit `ffmpeg` (`loudnorm`, EBU R128) auf `THEME_LOUDNESS` angeglichen, Standard −20 LUFS. Bereits geladene einmalig, neue direkt beim Download. Selbst abgelegte `theme.mp3` bleiben unverändert. `THEME_LOUDNESS=off` schaltet das ab.
 - **Log:** `docker logs mediastack-themes`
 
+## Theme-Videos (Hintergrund-Videos)
+
+`THEME_VIDEOS=true` legt pro Film bzw. Serie ein kurzes Video in `backdrops/theme.mp4`. Emby und Jellyfin spielen es auf der Detailseite im Hintergrund ab. In Jellyfin musst du das pro Benutzer unter *Anzeige → Theme-Videos* einschalten, und nicht jede TV-App kann es.
+
+- **Inhalt:** 4 Ausschnitte à 3 s (bei 15, 30, 45 und 60 % der Laufzeit) mit Überblendung, 960 px breit, ohne Ton (die Theme-Musik läuft weiter), 1–3 MB. Bei Serien aus der ersten Folge (S01E01, keine Specials). HDR wird auf SDR umgerechnet.
+- **Leise:** nur im Zeitfenster `THEME_VIDEOS_WINDOW` (Standard `02:00-05:30`), höchstens `THEME_VIDEOS_PER_NIGHT` Titel (Standard 20), einer nach dem anderen mit 60 s Pause. Der Container ist auf 1 CPU-Kern begrenzt und läuft mit niedrigster Priorität. Mit Intel-/AMD-GPU (`/dev/dri`) wird per VAAPI dekodiert und skaliert, sonst per CPU. Solange jemand im Mediaserver ein Video schaut, wartet der Job.
+- **Reihenfolge:** neueste Titel zuerst. Datenmenge aus dem Usenet grob 50–150 MB pro Titel.
+- **Vorhandene Videos** in `backdrops/` bleiben unangetastet. Fehler werden nach 7 Tagen erneut versucht, zu kurze Titel (< 2 Min.) nach 60 Tagen. Stand: `appdata/mediastack/themes/backdrops.json`.
+- **Dashboard:** Karte *Theme-Videos* unter System mit Fortschritt. *Jetzt starten* erzeugt sofort bis zu `THEME_VIDEOS_PER_NIGHT` Videos, ohne aufs Zeitfenster zu warten.
+- **Log:** `docker logs mediastack-backdrops`
+
 ## Mediaserver: Jellyfin oder Emby
 
 Bei der **Erstinstallation** fragt das Script, welcher Mediaserver installiert werden soll. Standard ist Jellyfin. Fest vorgeben lässt er sich mit `MEDIASERVER=jellyfin|emby` in der `mediastack.conf`.

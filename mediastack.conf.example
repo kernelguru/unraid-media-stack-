@@ -102,6 +102,10 @@
 
 # Theme-Musik für Filme/Serien (Plex TV-Themes, ThemerrDB/YouTube) – nur privater Gebrauch
 #THEME_MUSIC=true
+# Theme-Videos (backdrops/theme.mp4) aus eigenen Filmen/Serien, nachts und leise
+#THEME_VIDEOS=true
+#THEME_VIDEOS_PER_NIGHT=20
+#THEME_VIDEOS_WINDOW="02:00-05:30"
 
 # Privates GitHub-Repo: Fine-grained Token (nur dieses Repo, Contents: Read-only)
 #GITHUB_TOKEN="github_pat_..."
