@@ -26,7 +26,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.4.1"
+SCRIPT_VERSION="4.4.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -4130,6 +4130,9 @@ LSIO_ENV=(-e PUID="$PUID" -e PGID="$PGID" -e UMASK="$UMASK")
 # ------------------------------- 4. InfiniDysk -------------------------------
 # Symlink-Bibliothek: Caching macht rclone (VFS), Segment Cache von InfiniDysk aus
 ND_ENV=(-e NZBDAV_CONFIG__USENET__SEGMENT_CACHE__ENABLED=false)
+# Login über den eigenen Proxy: X-Forwarded-Host/-Proto (setzt Traefik) vertrauen, sonst lehnt die
+# Origin-Prüfung den Login ab ("Action request origin rejected")
+proxy_active && ND_ENV+=(-e TRUST_PROXY=1)
 if [[ $RCLONE_RC == true ]]; then
   ND_ENV+=(-e NZBDAV_CONFIG__RCLONE__RC_ENABLED=true
            -e "NZBDAV_CONFIG__RCLONE__HOST=http://$SERVER_IP:$P_RCLONE_RC"
