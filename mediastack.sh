@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.5.1"
+SCRIPT_VERSION="4.5.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -268,7 +268,10 @@ host_mode() { [[ $RCLONE_MODE == plugin || $RCLONE_MODE == systemd ]]; }
 nd_ver() { cat "$STATE_DIR/infinidysk.ver" 2>/dev/null || echo 1; }
 # 2.x mit eingebautem FUSE-Mount statt rclone. Unraid: Mount aus Containern kommt
 # nicht zuverlässig auf dem Host an -> dort bleibt rclone, 2.x liefert nur WebDAV.
-nd_fuse() { [[ $(nd_ver) == 2 && $PLATFORM != unraid ]]; }
+# Der Container bindet das Elternverzeichnis (wie von InfiniDysk empfohlen) -> der Ordnername
+# muss auf Host und im Container gleich sein, und das Elternverzeichnis darf nicht / sein.
+nd_fuse() { [[ $(nd_ver) == 2 && $PLATFORM != unraid && ${MOUNT_HOST##*/} == "${MOUNT_CT##*/}" \
+               && ${MOUNT_HOST%/*} != "" && ${MOUNT_CT%/*} != "" ]]; }
 
 STATE_DIR="$APPDATA/mediastack"
 SECRETS="$STATE_DIR/secrets.env"
@@ -3565,9 +3568,13 @@ nd_start2() {
     vol+=(-v "$DATA/media:/data/media")
   fi
   if nd_fuse; then
-    # eingebauter FUSE-Mount; :rshared trägt ihn auf den Host und von dort in die Apps
+    # eingebauter FUSE-Mount. Gebunden wird das ELTERNverzeichnis mit :rshared – den Mount-Ordner
+    # selbst zu binden geht schief: 2.x räumt beim Start "alte" Mounts dort weg und erwischt dabei
+    # den Bind, danach kommt der neue Mount nicht mehr auf dem Host an.
     vol+=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
-          -v "$MOUNT_HOST:$MOUNT_CT:rshared")
+          -v "${MOUNT_HOST%/*}:${MOUNT_CT%/*}:rshared")
+    # Readahead setzen dürfen (sonst nur Warnung) – nur wenn der Host das zulässt
+    [[ -w /sys/devices/virtual/bdi ]] && vol+=(-v /sys/devices/virtual/bdi:/sys/devices/virtual/bdi:rw)
   else
     env+=(-e INFINIDYSK__MOUNT__FUSE=false)
     if [[ $RCLONE_RC == true ]]; then
