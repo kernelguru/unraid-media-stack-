@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.5.0"
+SCRIPT_VERSION="4.5.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2207,9 +2207,9 @@ notify() {  # titel text [priorität-zuschlag]
   printf 'X-Gotify-Key: %s\nContent-Type: application/json\n' "$GOTIFY_TOKEN" \
     | curl -s -o /dev/null -m 10 -H @- --data-binary "$body" "${GOTIFY_URL%/}/message" || true
 }
-notify_state_get() { jq -r --arg k "$1" '.[$k] // empty' "$NOTIFY_STATE" 2>/dev/null; }
+notify_state_get() { jq -r --arg k "$1" '.[$k] // empty' "$NOTIFY_STATE" 2>/dev/null || true; }   # Datei fehlt -> leer
 notify_state_set() {  # key json-wert
-  local cur; cur=$(cat "$NOTIFY_STATE" 2>/dev/null); jq -e . >/dev/null 2>&1 <<<"$cur" || cur='{}'
+  local cur; cur=$(cat "$NOTIFY_STATE" 2>/dev/null || true); jq -e . >/dev/null 2>&1 <<<"$cur" || cur='{}'
   jq --arg k "$1" --argjson v "$2" '.[$k] = $v' <<<"$cur" > "$NOTIFY_STATE.tmp" && mv -f "$NOTIFY_STATE.tmp" "$NOTIFY_STATE"
 }
 
