@@ -248,6 +248,8 @@ Standard ist weiterhin InfiniDysk 1.x. Den Umstieg auf 2.x (Neuentwicklung in Ru
 
 Radarr/Sonarr und AIOStreams nutzen weiter denselben Port, der API-Key bleibt. Arr-Instanzen und Bibliotheksordner setzt das Script per `INFINIDYSK__…`-Variablen (im UI gesperrt). Die Queue-Regeln von 1.x gibt es in 2.x so nicht mehr, 2.x räumt hängende Imports selbst auf (`arr.queue_management`).
 
+**Proxmox-LXC:** Im unprivilegierten LXC kann 2.x den FUSE-Readahead nicht setzen (Warnung beim Start, die Wiedergabe läuft trotzdem). Abhilfe auf dem **Proxmox-Host**: `extras/proxmox-infinidysk-tune.sh` herunterladen und `bash proxmox-infinidysk-tune.sh install <LXC-ID>` ausführen. Ein Timer setzt dann jede Minute für genau diesen Mount `read_ahead_kb=5000`, `max_background=64` und `congestion_threshold=48` (Preset „Balanced“). Kontrolle mit `… status`, entfernen mit `… uninstall`.
+
 **Zurück:** *System → InfiniDysk 1.x* oder `bash mediastack.sh infinidysk-rollback`. Dann gilt wieder der Stand von vor dem Upgrade, was unter 2.x hinzukam, wird nicht übernommen.
 
 ## Benachrichtigungen (Gotify)
