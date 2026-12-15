@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.5.2"
+SCRIPT_VERSION="4.5.3"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -409,10 +409,35 @@ http() {
 }
 arr() { local k=$1; shift; local m=$1 u=$2 d=${3:-}; http "$m" "$u" "$d" -H "X-Api-Key: $k"; }
 
+# Atomar schreiben: neue Datei bauen und per mv ersetzen. So kann eine volle Platte die
+# bestehende secrets.env nicht mehr zu Binärmüll zerschreiben (nur der Temp geht verloren).
 save_secret() {  # name wert
-  touch "$SECRETS"; chmod 600 "$SECRETS"
-  sed -i "/^$1=/d" "$SECRETS"
-  printf '%s=%q\n' "$1" "$2" >> "$SECRETS"
+  local tmp
+  tmp=$(mktemp "$STATE_DIR/.secrets.XXXXXX" 2>/dev/null) || { warn "secrets.env: kein Schreibzugriff/Platz – $1 nur für diesen Lauf gesetzt"; return 1; }
+  chmod 600 "$tmp"
+  [[ -f $SECRETS ]] && grep -aE '^[A-Za-z_][A-Za-z0-9_]*=' "$SECRETS" 2>/dev/null | grep -av -- "^$1=" >> "$tmp"
+  if ! printf '%s=%q\n' "$1" "$2" >> "$tmp"; then
+    warn "secrets.env: Schreiben fehlgeschlagen (Platte voll?) – $1 nur für diesen Lauf gesetzt"; rm -f "$tmp"; return 1
+  fi
+  mv -f "$tmp" "$SECRETS" && chmod 600 "$SECRETS" && cp -p "$SECRETS" "$SECRETS.bak" 2>/dev/null || true
+}
+
+# secrets.env sicher laden statt blind zu sourcen: Binärmüll (volle Platte) erkennen, beiseitelegen,
+# wenn möglich aus secrets.env.bak wiederherstellen und nur saubere KEY=wert-Zeilen übernehmen.
+load_secrets() {
+  [[ -f $SECRETS ]] || return 0
+  if LC_ALL=C tr -d '\0' < "$SECRETS" 2>/dev/null | cmp -s - "$SECRETS"; then :; else
+    warn "secrets.env ist beschädigt – gesichert als secrets.env.corrupt"
+    mv -f "$SECRETS" "$SECRETS.corrupt" 2>/dev/null || true
+    if [[ -f $SECRETS.bak ]] && LC_ALL=C tr -d '\0' < "$SECRETS.bak" 2>/dev/null | cmp -s - "$SECRETS.bak"; then
+      cp -p "$SECRETS.bak" "$SECRETS"; warn "  letztes Backup (secrets.env.bak) eingespielt"
+    fi
+  fi
+  [[ -f $SECRETS ]] || return 0
+  local line
+  while IFS= read -r line; do
+    [[ $line =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && eval "$line" 2>/dev/null || true
+  done < <(grep -aE '^[A-Za-z_][A-Za-z0-9_]*=' "$SECRETS" 2>/dev/null)
 }
 
 # docker run mit Unraid-Labels (WebUI-Link + Icon im Docker-Tab).
@@ -3961,7 +3986,7 @@ fix_reinstall() { (( DOC_QUIET )) && return 1; bash "$SELF" update; }
 run_doctor() {
   detect_ip
   ND="http://$SERVER_IP:$P_INFINIDYSK"
-  [[ -f $SECRETS ]] && source "$SECRETS"
+  load_secrets
   [[ -n $RC_PASS_CONF ]] && RC_PASS=$RC_PASS_CONF
   local round
   for round in 1 2 3 4 5; do
@@ -4047,7 +4072,7 @@ case "$CMD" in
     fi
     if [[ -z $(find "$STATE_DIR/update.running" -mmin -120 2>/dev/null) ]]; then
       detect_ip; watchdog_apps
-      [[ -f $SECRETS ]] && source "$SECRETS"; hydra_sync
+      load_secrets; hydra_sync
     fi
     [[ $RECYCLARR_ENABLED == true && $TRASH_ANY_GERMAN == true ]] && radarr_fix_profile_language quiet
     [[ $WHISPARR_ENABLED == true && $MS_CT == jellyfin ]] && jf_restrict_adult "${JF_KEY:-}"
@@ -4249,7 +4274,7 @@ if (( PULL )); then
 fi
 
 mkdir -p "$STATE_DIR"
-[[ -f $SECRETS ]] && source "$SECRETS"
+load_secrets
 [[ -n $RC_PASS_CONF ]] && RC_PASS=$RC_PASS_CONF
 
 if [[ -z $ADMIN_PASS ]]; then
