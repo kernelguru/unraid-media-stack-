@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.5.4"
+SCRIPT_VERSION="4.5.5"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -667,7 +667,7 @@ write_mount_status() {  # rc [detail]
 # Cron/Timer), damit die Seite auch über HTTPS/Reverse Proxy funktioniert.
 # Die Apps werden über 127.0.0.1 geprüft (in den Allowed Hosts enthalten).
 dash_checks() {
-  printf '%s\n' "Seerr|$P_SEERR|/api/v1/status" "$MS_LABEL|$P_JELLYFIN|$MS_PING" "Radarr|$P_RADARR|/ping" \
+  printf '%s\n' "Seerr|$P_SEERR|/" "$MS_LABEL|$P_JELLYFIN|$MS_PING" "Radarr|$P_RADARR|/ping" \
     "Sonarr|$P_SONARR|/ping" "Prowlarr|$P_PROWLARR|/ping" "InfiniDysk|$P_INFINIDYSK|/"
   [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$P_WHISPARR|/ping"
   [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
@@ -2405,7 +2405,7 @@ write_dashboard() {
         --arg kso "${KEY_SONARR:-}" --arg kpr "${KEY_PROWLARR:-}" --arg knd "${NZBDAV_API_KEY:-}" '
     def app(n; d; p; ping; ic; k): {name:n, desc:d, url:"http://\($ip):\(p)/", ping:"http://\($ip):\(p)\(ping)", icon:"\($icon)/\(ic).png", key:k};
     {generated:$t, version:$v, platform:$plat, apps:[
-      app("Seerr";      "Filme & Serien anfragen";     $pse; "/api/v1/status"; "seerr";     $kse),
+      app("Seerr";      "Filme & Serien anfragen";     $pse; "/";              "seerr";     $kse),
       app($msn;         "Mediaserver";                 $pjf; $msp;             $msi;        $kjf),
       app("Radarr";     "Filme";                       $pra; "/ping";          "radarr";    $kra),
       app("Sonarr";     "Serien";                      $pso; "/ping";          "sonarr";    $kso),
@@ -5033,7 +5033,7 @@ fi
 
 # ------------------------------- 9. Seerr ------------------------------------
 log "Konfiguriere Seerr"
-wait_http "$SE/api/v1/status"
+wait_http "$SE/"
 JAR=$(mktemp)
 se() { local m=$1 u=$2 d=${3:-}; http "$m" "$SE/api/v1$u" "$d" -b "$JAR" -c "$JAR"; }
 
