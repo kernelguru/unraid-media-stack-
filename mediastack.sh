@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.5.3"
+SCRIPT_VERSION="4.5.4"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -139,7 +139,7 @@ RCLONE_PLG_CONF="/boot/config/plugins/rclone/.rclone.conf"
 
 # Images
 IMG_INFINIDYSK="ghcr.io/infinidysk/infinidysk:latest"   # ggf. anpassen!
-IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:latest"   # 2.x (Rust, eingebauter Mount)
+IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:v2.1.0"   # 2.x (Rust, eingebauter Mount); feste Version, da latest/edge zeitweise kaputt war
 IMG_RCLONE="rclone/rclone:latest"
 IMG_PROWLARR="lscr.io/linuxserver/prowlarr:latest"
 IMG_RADARR="lscr.io/linuxserver/radarr:latest"
@@ -3609,7 +3609,7 @@ nd_start2() {
     fi
   fi
   run_ct infinidysk $P_INFINIDYSK "" -- \
-    "${env[@]}" -p "$P_INFINIDYSK:3000" "${vol[@]}" \
+    --platform linux/amd64 "${env[@]}" -p "$P_INFINIDYSK:3000" "${vol[@]}" \
     "$IMG_INFINIDYSK2"
 }
 
@@ -3644,7 +3644,7 @@ nd_migrate() {
   ND_FAIL=""
   log "InfiniDysk 1.x → 2.x"
   printf '    lade %s ' "$IMG_INFINIDYSK2"
-  docker pull -q "$IMG_INFINIDYSK2" >/dev/null 2>&1 || { echo; ND_FAIL="Image $IMG_INFINIDYSK2 nicht ladbar"; return 1; }
+  docker pull -q --platform linux/amd64 "$IMG_INFINIDYSK2" >/dev/null 2>&1 || { echo; ND_FAIL="Image $IMG_INFINIDYSK2 nicht ladbar"; return 1; }
   echo " ok"
   if [[ -f $APPDATA/infinidysk/db.sqlite || -n $(ls -A "$APPDATA/infinidysk" 2>/dev/null) ]]; then
     exists infinidysk && docker stop -t 60 infinidysk >/dev/null 2>&1
@@ -3655,7 +3655,7 @@ nd_migrate() {
     log "  Konfiguration kopiert nach $APPDATA/infinidysk-2 (1.x bleibt unverändert)"
     log "  Trockenlauf (import-report):"
     local rc=0
-    docker run --rm -e "TZ=$TZ" -v "$APPDATA/infinidysk-2:/config" "$IMG_INFINIDYSK2" import-report 2>&1 \
+    docker run --rm --platform linux/amd64 -e "TZ=$TZ" -v "$APPDATA/infinidysk-2:/config" "$IMG_INFINIDYSK2" import-report 2>&1 \
       | sed 's/^/      /' || rc=$?
     if (( rc )); then
       ND_FAIL="import-report meldet einen Fehler (Exit $rc)"; docker start infinidysk >/dev/null 2>&1 || true; return 1
