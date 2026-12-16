@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.6.1"
+SCRIPT_VERSION="4.7.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -190,6 +190,7 @@ WATCHDOG_IGNORE=""
 # ---- Add-ons (auch im Dashboard unter "Einstellungen" schaltbar) ----------
 NZBHYDRA_ENABLED=false               # NZBHydra2, Indexer automatisch aus Prowlarr
 AIOSTREAMS_ENABLED=false             # AIOStreams (Stremio/AIOStreams-App) über InfiniDysk + NZBHydra2
+TORBOX_API_KEY=""                    # AIOStreams: TorBox als Dienst + TorrentsDB-Addon (leer = aus)
 PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC), nur LAN
 PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
 PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
@@ -285,7 +286,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -1570,6 +1571,14 @@ PYAGENT
   "type": "bool",
   "help": "Streams für Stremio / AIOStreams-App",
   "effect": "Container wird angelegt/entfernt"
+ },
+ {
+  "key": "TORBOX_API_KEY",
+  "group": "Add-ons",
+  "label": "TorBox API-Key",
+  "type": "secret",
+  "help": "aktiviert in AIOStreams den Dienst TorBox und das Addon TorrentsDB (leer lassen = unverändert/aus). Kein P2P über deine IP.",
+  "effect": "AIOStreams-Konfiguration"
  },
  {
   "key": "THEME_MUSIC",
@@ -5819,19 +5828,20 @@ if [[ $AIOSTREAMS_ENABLED == true ]]; then
   [[ -n ${WEBDAV_USER:-} ]]    && _aio_creds+=$'\n'"nzbdav.username=$WEBDAV_USER"
   [[ -n ${WEBDAV_PASS:-} ]]    && _aio_creds+=$'\n'"nzbdav.password=$WEBDAV_PASS"
   _aio_creds+=$'\n'"nzbdav.aiostreamsAuth=$ADMIN_USER:$ADMIN_PASS"
+  [[ -n ${TORBOX_API_KEY:-} ]] && _aio_creds+=$'\n'"torbox.apiKey=$TORBOX_API_KEY"
   _aio_env=(-e "BASE_URL=$AIO_URL" -e "SECRET_KEY=$AIOSTREAMS_SECRET" -e "DATABASE_URI=sqlite://./data/db.sqlite"
-            -e "AIOSTREAMS_AUTH=$ADMIN_USER:$ADMIN_PASS" -e "FORCED_SERVICE_CREDENTIALS=$_aio_creds")
+            -e "AIOSTREAMS_AUTH=$ADMIN_USER:$ADMIN_PASS" -e "FORCED_SERVICE_CREDENTIALS=$_aio_creds"
+            -e "DISABLED_STREAM_TYPES=p2p")   # kein Direkt-Streaming aus dem Schwarm über deine IP
   if [[ $NZBHYDRA_ENABLED == true ]]; then
     _aio_env+=(-e "BUILTIN_NZBHYDRA_URL=http://$SERVER_IP:$P_NZBHYDRA" -e "BUILTIN_NZBHYDRA_API_KEY=${NZBHYDRA_API_KEY:-}")
   fi
   run_ct aiostreams $P_AIOSTREAMS "$ICON/aiostreams.png" -- \
     -e "TZ=$TZ" "${_aio_env[@]}" -p $P_AIOSTREAMS:3000 -v "$APPDATA/aiostreams:/app/data" "$IMG_AIOSTREAMS"
   wait_http "http://127.0.0.1:$P_AIOSTREAMS/api/v1/status" || warn "  AIOStreams antwortet nicht – docker logs aiostreams"
-  # Konfiguration einmalig per API anlegen: nzbDAV + NZBHydra2
-  if [[ -z ${AIOSTREAMS_UUID:-} ]]; then
-    # Pflichtfelder wie die Standard-Konfiguration der AIOStreams-Oberfläche;
-    # deutsche Tonspur zuerst sortieren
-    _cfg=$(jq -nc --argjson hy "$([[ $NZBHYDRA_ENABLED == true ]] && echo true || echo false)" '{
+  # Konfiguration per API anlegen (nzbDAV + optional NZBHydra2 + optional TorBox/TorrentsDB).
+  # Bei Änderung der gewünschten Konfiguration (Signatur) neu anlegen – der alte Benutzer bleibt harmlos liegen.
+  _tb=$([[ -n ${TORBOX_API_KEY:-} ]] && echo true || echo false)
+  _cfg=$(jq -nc --argjson hy "$([[ $NZBHYDRA_ENABLED == true ]] && echo true || echo false)" --argjson tb "$_tb" '{
       formatter: {id: "gdrive"},
       preferredLanguages: ["German", "English"],
       excludedQualities: ["CAM", "SCR", "TS", "TC"],
@@ -5840,19 +5850,25 @@ if [[ $AIOSTREAMS_ENABLED == true ]]; then
         "cached", "library", "language", "resolution", "quality", "streamExpressionScore", "regexPatterns",
         "streamType", "visualTag", "audioTag", "audioChannel", "encode", "subtitle", "size"]
         | map({key: ., direction: "desc"}))},
-      services: [{id: "nzbdav", enabled: true, credentials: {}}],
-      presets: (if $hy then [{type: "nzbhydra", instanceId: "hydra", enabled: true,
-                               options: {name: "NZBHydra2", services: ["nzbdav"], mediaTypes: []}}] else [] end)}')
+      services: ([{id: "nzbdav", enabled: true, credentials: {}}]
+                 + (if $tb then [{id: "torbox", enabled: true, credentials: {}}] else [] end)),
+      presets: ((if $hy then [{type: "nzbhydra", instanceId: "hydra", enabled: true,
+                               options: {name: "NZBHydra2", services: ["nzbdav"], mediaTypes: []}}] else [] end)
+                + (if $tb then [{type: "torrents-db", instanceId: "torrentsdb", enabled: true,
+                               options: {name: "TorrentsDB", services: ["torbox"], mediaTypes: [],
+                                         includeP2P: false, useMultipleInstances: false}}] else [] end))}')
+  _sig=$(printf '%s' "$_cfg" | md5sum | cut -c1-12)
+  if [[ -z ${AIOSTREAMS_UUID:-} || ${AIOSTREAMS_CFGSIG:-} != "$_sig" ]]; then
     _r=$(curl -s -m 30 -H 'Content-Type: application/json' -X POST \
            --data-binary "$(jq -nc --argjson c "$_cfg" --arg p "$ADMIN_PASS" '{config: $c, password: $p}')" \
            "http://127.0.0.1:$P_AIOSTREAMS/api/v1/user" 2>/dev/null || true)
     if [[ $(jq -r '.success // false' <<<"$_r" 2>/dev/null) == true ]]; then
       AIOSTREAMS_UUID=$(jq -r '.data.uuid' <<<"$_r"); AIOSTREAMS_EPW=$(jq -r '.data.encryptedPassword' <<<"$_r")
-      save_secret AIOSTREAMS_UUID "$AIOSTREAMS_UUID"; save_secret AIOSTREAMS_EPW "$AIOSTREAMS_EPW"
-      log "  Konfiguration angelegt (nzbDAV$([[ $NZBHYDRA_ENABLED == true ]] && echo " + NZBHydra2"))"
+      save_secret AIOSTREAMS_UUID "$AIOSTREAMS_UUID"; save_secret AIOSTREAMS_EPW "$AIOSTREAMS_EPW"; save_secret AIOSTREAMS_CFGSIG "$_sig"
+      log "  Konfiguration angelegt (nzbDAV$([[ $NZBHYDRA_ENABLED == true ]] && echo " + NZBHydra2")$([[ $_tb == true ]] && echo " + TorBox/TorrentsDB"))"
     else
       warn "  AIOStreams-Konfiguration nicht automatisch angelegt: $(jq -r '.error.message // .detail // empty' <<<"$_r" 2>/dev/null | head -c 200)"
-      warn "  Bitte unter $AIO_URL/stremio/configure: Dienst nzbDAV aktivieren, Addon NZBHydra hinzufügen, speichern."
+      warn "  Bitte unter $AIO_URL/stremio/configure die Dienste/Addons selbst aktivieren und speichern."
     fi
   fi
   [[ -n ${AIOSTREAMS_UUID:-} ]] && AIOSTREAMS_MANIFEST="$AIO_URL/stremio/$AIOSTREAMS_UUID/$AIOSTREAMS_EPW/manifest.json"

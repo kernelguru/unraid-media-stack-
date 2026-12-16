@@ -219,6 +219,9 @@ So funktioniert die Einstellungsseite:
 - Container `aiostreams` auf Port 3100. Die nzbDAV-Zugangsdaten (InfiniDysk) sind fest vorgegeben und im UI versteckt (`FORCED_SERVICE_CREDENTIALS`). Mit NZBHydra2 ist es als eingebaute Quelle eingetragen (`BUILTIN_NZBHYDRA_*`).
 - Das Script legt eine Konfiguration per API an (Dienst nzbDAV und Addon NZBHydra2, Passwort = Admin-Passwort). Den **Install-Link** (`…/manifest.json`) gibt es verdeckt auf der Dashboard-Karte, für die AIOStreams-App oder Stremio.
 - Streams laufen über den eingebauten Proxy von AIOStreams (`AIOSTREAMS_AUTH` = Admin-Login). Die WebDAV-Zugangsdaten landen so nicht in Stream-Links.
+- **TorBox + TorrentsDB** (`TORBOX_API_KEY`): Key im Dashboard eintragen, dann hinterlegt das Script TorBox als Dienst (fest, im UI versteckt) und aktiviert das Addon TorrentsDB. TorBox löst Torrents serverseitig auf und streamt – nichts läuft über deine IP.
+- **Kein P2P über deine IP:** `DISABLED_STREAM_TYPES=p2p` ist fest gesetzt und die eingebaute Torrent-Engine (`TORRENT_ENGINE`) bleibt aus. Fällt TorBox aus, gibt es für den Treffer einfach keinen Stream – kein Rückfall auf Direktverbindung.
+- Ändert sich die gewünschte Konfiguration (z. B. TorBox dazu), legt das Script sie neu an; der alte Benutzer bleibt dabei unangetastet.
 - Die Apps brauchen meist **HTTPS**, dafür ist der Proxy da.
 
 ### Proxy mit HTTPS (`PROXY_ENABLED`)
