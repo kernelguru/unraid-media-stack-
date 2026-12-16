@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.7.1"
+SCRIPT_VERSION="4.7.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1104,12 +1104,19 @@ def check_images():
             continue
         ref, iid = info["Config"]["Image"], info["Image"]
         st, img = docker("GET", f"/images/{iid}/json")
+        local_idx = (img or {}).get("Descriptor", {}).get("digest") if st == 200 else None   # lokaler Index-Digest (Docker 25+)
         local = {d.split("@", 1)[1] for d in (img or {}).get("RepoDigests", []) if "@" in d} if st == 200 else set()
         st, dist = docker("GET", "/distribution/" + urllib.parse.quote(ref, safe="/:@") + "/json")
         if st != 200 or not isinstance(dist, dict):
             items.append({"container": c, "image": ref, "update": None}); continue
         remote = dist.get("Descriptor", {}).get("digest")
-        items.append({"container": c, "image": ref, "update": bool(remote and local and remote not in local)})
+        if remote and local_idx:
+            update = local_idx != remote                       # gleiche Digest-Art -> verlässlich
+        elif remote and local:
+            update = remote not in local                       # Fallback (ältere Daemons)
+        else:
+            update = None                                      # unklar -> kein Hinweis
+        items.append({"container": c, "image": ref, "update": update})
     images.update(t=time.time(), items=items)
 
 
