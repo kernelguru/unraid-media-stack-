@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.7.0"
+SCRIPT_VERSION="4.7.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -5853,9 +5853,9 @@ if [[ $AIOSTREAMS_ENABLED == true ]]; then
       services: ([{id: "nzbdav", enabled: true, credentials: {}}]
                  + (if $tb then [{id: "torbox", enabled: true, credentials: {}}] else [] end)),
       presets: ((if $hy then [{type: "nzbhydra", instanceId: "hydra", enabled: true,
-                               options: {name: "NZBHydra2", services: ["nzbdav"], mediaTypes: []}}] else [] end)
+                               options: {name: "NZBHydra2", services: ["nzbdav"], mediaTypes: [], timeout: 15000}}] else [] end)
                 + (if $tb then [{type: "torrents-db", instanceId: "torrentsdb", enabled: true,
-                               options: {name: "TorrentsDB", services: ["torbox"], mediaTypes: [],
+                               options: {name: "TorrentsDB", services: ["torbox"], mediaTypes: [], timeout: 15000,
                                          includeP2P: false, useMultipleInstances: false}}] else [] end))}')
   _sig=$(printf '%s' "$_cfg" | md5sum | cut -c1-12)
   if [[ -z ${AIOSTREAMS_UUID:-} || ${AIOSTREAMS_CFGSIG:-} != "$_sig" ]]; then
