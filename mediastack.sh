@@ -28,13 +28,14 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.6.0"
+SCRIPT_VERSION="4.6.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
 # Privates GitHub-Repo: Fine-grained Token (nur dieses Repo, "Contents: Read-only")
 # für self-update und den Versionscheck im Dashboard. Leer = öffentliches Repo.
 GITHUB_TOKEN=""
+FULL_UPDATE_MIN_GB=5                 # full-update: so viel freier Platz (GB) muss mind. da sein, sonst Abbruch
 
 # Plattform: auto (erkennt Unraid bzw. Debian/Ubuntu) | unraid | debian
 PLATFORM="auto"
@@ -290,7 +291,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
               P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
               JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES IMG_INFINIDYSK 
-              IMG_JELLYFIN IMG_EMBY IMG_SEERR GITHUB_TOKEN DESEC_TOKEN)
+              IMG_JELLYFIN IMG_EMBY IMG_SEERR GITHUB_TOKEN DESEC_TOKEN FULL_UPDATE_MIN_GB)
 SETTINGS_ARRAYS=(TRASH_PROFILES JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES)   # in settings.env mit | getrennt
 CONF_LOCKED=()
 for _k in "${SETTINGS_KEYS[@]}"; do
@@ -4253,6 +4254,18 @@ mkdir -p "$STATE_DIR"; touch "$STATE_DIR/update.running"
 trap 'rm -f "$STATE_DIR/update.running"' EXIT
 
 if (( PULL )); then
+  # Platzprüfung: eine volle Platte beim Image-Laden hat schon Daten zerschossen (secrets.env)
+  [[ $FULL_UPDATE_MIN_GB =~ ^[0-9]+$ ]] || FULL_UPDATE_MIN_GB=5
+  _droot=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null); _droot=${_droot:-/var/lib/docker}
+  _free=$(df -P -BG "$_droot" 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4+0}')
+  if [[ -n $_free ]] && (( _free < FULL_UPDATE_MIN_GB )); then
+    warn "Nur ${_free} GB frei unter $_droot – für full-update sind mind. ${FULL_UPDATE_MIN_GB} GB nötig."
+    warn "Abbruch, damit die Platte nicht volläuft. Platz schaffen und erneut versuchen, z. B.:"
+    warn "  docker image prune -a    (ungenutzte Images entfernen)"
+    warn "Schwelle anpassbar über FULL_UPDATE_MIN_GB in der mediastack.conf."
+    die "Zu wenig Plattenplatz für full-update."
+  fi
+  [[ -n $_free ]] && log "Freier Platz unter $_droot: ${_free} GB"
   log "Hole aktuelle Images"
   for v in ${!IMG_@}; do
     # nur Images, die in dieser Konfiguration auch laufen

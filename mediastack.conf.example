@@ -121,3 +121,6 @@
 #PROXY_DOMAIN="media.example.de"
 #PROXY_IP="192.168.1.60"            # Unraid: Pflicht (Netz br0)
 #DESEC_TOKEN=""
+
+# full-update bricht ab, wenn weniger als so viele GB frei sind (Schutz vor voller Platte)
+#FULL_UPDATE_MIN_GB=5
