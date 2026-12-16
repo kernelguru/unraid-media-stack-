@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.5.5"
+SCRIPT_VERSION="4.6.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -4602,9 +4602,17 @@ WH="http://$SERVER_IP:$P_WHISPARR"
 # Eintrag aus Schema anlegen, falls Name noch nicht existiert
 # arr_add KEY BASE RESOURCE IMPLEMENTATION NAME FIELDS_JSON [TOP_JSON]
 arr_add() {
-  local key=$1 base=$2 res=$3 impl=$4 name=$5 fields=$6 top=${7:-'{}'} body
-  if arr "$key" GET "$base/$res" | jq -e --arg n "$name" 'any(.[]; .name==$n)' >/dev/null; then
-    log "  $name in $res existiert bereits"; return 0
+  local key=$1 base=$2 res=$3 impl=$4 name=$5 fields=$6 top=${7:-'{}'} all cur id body
+  all=$(arr "$key" GET "$base/$res") || { warn "  $res nicht lesbar"; return 1; }
+  cur=$(jq -c --arg n "$name" 'map(select(.name==$n)) | .[0] // empty' <<<"$all")
+  if [[ -n $cur ]]; then
+    # vorhandenen Eintrag abgleichen: nur die von uns verwalteten Felder (u. a. apiKey) aktualisieren,
+    # damit ein neu erzeugter InfiniDysk-/App-Key auch in Radarr/Sonarr/Prowlarr ankommt
+    id=$(jq -r '.id' <<<"$cur")
+    body=$(jq -c --argjson f "$fields" '.fields |= map(.name as $k | if ($f|has($k)) then .value=$f[$k] else . end)' <<<"$cur")
+    arr "$key" PUT "$base/$res/$id" "$body" >/dev/null \
+      && log "  $name in $res abgeglichen" || warn "  $name in $res – Abgleich fehlgeschlagen"
+    return 0
   fi
   body=$(arr "$key" GET "$base/$res/schema" | jq -c --arg i "$impl" --arg n "$name" \
          --argjson f "$fields" --argjson t "$top" '
@@ -5792,8 +5800,12 @@ if [[ $AIOSTREAMS_ENABLED == true ]]; then
   (( ${#_s} == 64 )) || { AIOSTREAMS_SECRET=$(genkey)$(genkey); save_secret AIOSTREAMS_SECRET "$AIOSTREAMS_SECRET"; }
   AIO_URL=$(proxy_url aiostreams); [[ -n $AIO_URL ]] || AIO_URL="http://$SERVER_IP:$P_AIOSTREAMS"
   # nzbDAV-Zugang für alle Konfigurationen fest vorgeben (im UI versteckt)
-  _aio_creds=$(printf 'nzbdav.url=http://%s:%s\nnzbdav.apiKey=%s\nnzbdav.username=%s\nnzbdav.password=%s\nnzbdav.aiostreamsAuth=%s:%s' \
-    "$SERVER_IP" "$P_INFINIDYSK" "${NZBDAV_API_KEY:-}" "${WEBDAV_USER:-}" "${WEBDAV_PASS:-}" "$ADMIN_USER" "$ADMIN_PASS")
+  # nzbDAV-Zugang fest vorgeben (Feld-IDs laut AIOStreams: url, apiKey, username, password, aiostreamsAuth)
+  _aio_creds="nzbdav.url=http://$SERVER_IP:$P_INFINIDYSK"
+  [[ -n ${NZBDAV_API_KEY:-} ]] && _aio_creds+=$'\n'"nzbdav.apiKey=$NZBDAV_API_KEY"
+  [[ -n ${WEBDAV_USER:-} ]]    && _aio_creds+=$'\n'"nzbdav.username=$WEBDAV_USER"
+  [[ -n ${WEBDAV_PASS:-} ]]    && _aio_creds+=$'\n'"nzbdav.password=$WEBDAV_PASS"
+  _aio_creds+=$'\n'"nzbdav.aiostreamsAuth=$ADMIN_USER:$ADMIN_PASS"
   _aio_env=(-e "BASE_URL=$AIO_URL" -e "SECRET_KEY=$AIOSTREAMS_SECRET" -e "DATABASE_URI=sqlite://./data/db.sqlite"
             -e "AIOSTREAMS_AUTH=$ADMIN_USER:$ADMIN_PASS" -e "FORCED_SERVICE_CREDENTIALS=$_aio_creds")
   if [[ $NZBHYDRA_ENABLED == true ]]; then
