@@ -70,6 +70,11 @@ Auf jeder Karte gibt es zusätzlich **↻ Neu starten** für den jeweiligen Dien
   DASHBOARD_TRUSTED_PROXY="192.168.1.125"   # mehrere mit Leerzeichen, Netze als CIDR
   ```
   Nur dieser Proxy darf `X-Forwarded-For` schicken. Die echte Client-IP daraus muss ebenfalls privat sein. Der Login klappt auch über HTTPS mit eigenem Hostnamen. **Der Proxy-Eintrag fürs Dashboard darf nicht aus dem Internet erreichbar sein.**
+- **Per VPN von unterwegs** (z. B. Tailscale, das Adressen aus `100.64.0.0/10` vergibt): das Netz zusätzlich freigeben, dann `bash mediastack.sh update`. WireGuard mit einem privaten Netz (10.x, 172.16–31.x, 192.168.x) braucht das nicht.
+  ```bash
+  DASHBOARD_ALLOW_NETS="100.64.0.0/10"      # mehrere mit Leerzeichen
+  ```
+- **Anmeldung bleibt erhalten:** Sitzungen (nur Hashes der Tokens) liegen in `appdata/mediastack/agent/sessions.json` und überstehen Neustarts und Updates des Agents. Ein geänderter `ADMIN_PASS` meldet alle ab. Die iOS-App nutzt dieselbe API (`ios/`).
 - **Erlaubte Aktionen:** nur diese fünf. `remove`, der Wechsel des Mediaservers und alles mit Rückfragen bleiben in der Konsole.
 - **Technik:** Container `mediastack-agent` (Python, Docker-Socket). Jeder Lauf startet in einem kurzlebigen Container `mediastack-job` (`debian:stable-slim`, `nsenter` auf den Host). Er überlebt deshalb das Neuanlegen von Agent und Dashboard während eines Updates. Es läuft immer nur ein Lauf gleichzeitig. Das Protokoll des letzten Laufs liegt in `appdata/mediastack/agent/job.log`.
 
@@ -207,7 +212,7 @@ So funktioniert die Einstellungsseite:
 - **Mediaserver-Wechsel:** im Web möglich, mit Warnung, denn Seerr wird dabei neu eingerichtet.
 - **Verlauf:** Die letzten 5 Stände bleiben gespeichert und lassen sich wiederherstellen.
 - **Vorrang der Datei:** Werte, die in der `mediastack.conf` stehen, sind gesperrt. **Aus mediastack.conf übernehmen** (oder `bash mediastack.sh conf-migrate`) verschiebt sie ins Dashboard und kommentiert sie in der Datei aus (Sicherung `mediastack.conf.bak-<Datum>`).
-- **Bleiben in der Datei:** Pfade und Plattform (`APPDATA`, `DATA`, Mount-Pfade, `PUID`/`PGID`, `PLATFORM`, `RCLONE_MODE`), `DASHBOARD_ENABLED` und `DASHBOARD_TRUSTED_PROXY`. Damit kann man sich im Web weder aussperren noch Daten verschieben.
+- **Bleiben in der Datei:** Pfade und Plattform (`APPDATA`, `DATA`, Mount-Pfade, `PUID`/`PGID`, `PLATFORM`, `RCLONE_MODE`), `DASHBOARD_ENABLED`, `DASHBOARD_TRUSTED_PROXY` und `DASHBOARD_ALLOW_NETS`. Damit kann man sich im Web weder aussperren noch Daten verschieben.
 - **Speicherort:** `appdata/mediastack/agent/settings.env` (Rechte 600), Verlauf in `agent/settings-history/`.
 
 ### NZBHydra2 (`NZBHYDRA_ENABLED`)

@@ -21,6 +21,11 @@ struct RootView: View {
                     StatusView()
                 }
                 .tabItem { Label("Status", systemImage: "waveform.path.ecg") }
+
+                NavigationStack {
+                    AdminView()
+                }
+                .tabItem { Label("Admin", systemImage: "wrench.and.screwdriver") }
             }
         }
     }
