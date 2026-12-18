@@ -1,0 +1,51 @@
+# Mediastack iOS-App
+
+SwiftUI-App für den Media-Stack aus `mediastack.sh`. Version 0.1: Server einrichten und Status anzeigen.
+
+## Öffnen und starten
+
+1. `ios/Mediastack.xcodeproj` in Xcode 16 oder neuer öffnen.
+2. Unter *Signing & Capabilities* dein Team auswählen (Bundle-ID ggf. anpassen, Standard `de.kernelguru.mediastack`).
+3. Auf dem iPhone starten. Beim ersten Verbinden fragt iOS nach dem Zugriff auf das lokale Netzwerk: erlauben.
+
+Mindestversion: iOS 17.
+
+## Was die App macht
+
+- **Einrichtung:** IP des Servers eingeben (oder `IP:Port` bzw. eine volle URL). Die App lädt `apps.json` und `status.json` vom Dashboard (Port 8090), zeigt die gefundenen Dienste und speichert erst nach Bestätigung.
+- **Schlüssel:** Die Keys aus `apps.json` werden ausschließlich in der Keychain gespeichert (`AfterFirstUnlockThisDeviceOnly`, kein iCloud-Backup). In UserDefaults liegen nur die Server-Adresse und die App-Liste ohne Keys.
+- **Status:** Welche Dienste online sind und ob der rclone-Mount läuft, aus `status.json`. Aktualisiert alle 30 Sekunden, *Ziehen zum Aktualisieren* lädt auch `apps.json` neu. Älter als 5 Minuten gilt wie im Web-Dashboard als veraltet.
+- **Server trennen** (Menü oben rechts) löscht Adresse und alle Keys.
+
+Alles läuft nur im Heimnetz oder per VPN, wie der Stack selbst.
+
+## Aufbau
+
+Das Projekt nutzt synchronisierte Ordner (Xcode 16): jede `.swift`-Datei unter `ios/Mediastack/` gehört automatisch zum Target, die `project.pbxproj` muss für neue Dateien nicht angefasst werden.
+
+```
+Mediastack/
+  MediastackApp.swift        App-Einstieg, ServerStore in die Umgebung
+  RootView.swift             Einrichtung oder Tabs (neue Tabs hier anhängen)
+  Core/
+    ServerConfig.swift       Dashboard-URL, Eingabe parsen, UserDefaults
+    KeychainStore.swift      get/set/delete in der Keychain
+    DashboardModels.swift    AppCatalog/DashboardApp (apps.json), ServiceStatus (status.json)
+    DashboardClient.swift    Laden der beiden JSON-Dateien, Fehlertexte
+    ServerStore.swift        @Observable-Zustand, ServiceEndpoint für Features
+  Features/
+    Setup/                   Einrichtung
+    Status/                  Status-Liste
+```
+
+Features greifen über `ServerStore` auf Dienste zu:
+
+```swift
+@Environment(ServerStore.self) private var serverStore
+
+if let seerr = serverStore.endpoint(named: "Seerr") {
+    // seerr.baseURL, seerr.apiKey (live aus der Keychain)
+}
+```
+
+`ATS`: http-Verbindungen zu IP-Adressen sind von App Transport Security ausgenommen, `NSAllowsLocalNetworking` erlaubt zusätzlich `.local`- und einfache Hostnamen (`Mediastack-Info.plist`).
