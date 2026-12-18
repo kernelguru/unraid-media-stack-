@@ -1,12 +1,8 @@
 import Foundation
 
 // Einzige Stelle, die die Typen des Grundgerüsts (ServerStore, AppCatalog,
-// ServiceStatus) und des Admin-Bereichs (AgentClient) kennt. Die übrigen
-// Dateien der Übersicht arbeiten nur mit den Overview-Typen.
-//
-// Stand: geschrieben nach den Absprachen mit den Threads "SwiftUI-App mit
-// Server-Einrichtung" und "Admin-Aktionen", bevor deren Code gepusht war.
-// Feldnamen bitte beim Zusammenführen gegen die echten Typen prüfen.
+// ServiceStatus) kennt. Die übrigen Dateien der Übersicht arbeiten nur mit
+// den Overview-Typen.
 
 extension OverviewServerSnapshot {
     @MainActor
@@ -25,38 +21,28 @@ extension OverviewServerSnapshot {
                     return ia == ib ? a.name < b.name : ia < ib
                 }
             checked = status.checked
-            isStale = status.isStale
+            isStale = status.isStale()
             mountOK = status.mountOK
             mountDetail = (status.detail?.isEmpty ?? true) ? nil : status.detail
             mountPath = status.path
         }
 
-        if let app = apps.first(where: { $0.ct == "jellyfin" || $0.ct == "emby" }),
-           let ep = store.endpoint(for: app) {
+        if let app = store.mediaServer {
+            let ep = store.endpoint(for: app)
             mediaServer = OverviewEndpoint(kind: app.ct == "emby" ? .emby : .jellyfin,
                                            name: app.name, baseURL: ep.baseURL, apiKey: ep.apiKey)
         }
-        if let app = apps.first(where: { $0.ct == "infinidysk" || $0.name == "InfiniDysk" }),
-           let ep = store.endpoint(for: app) {
+        if let app = store.app(named: "InfiniDysk") {
+            let ep = store.endpoint(for: app)
             infiniDysk = OverviewEndpoint(kind: .infinidysk, name: app.name, baseURL: ep.baseURL, apiKey: ep.apiKey)
         }
     }
 }
 
 extension ServerStore {
-    /// Log-Quelle für die Log-Kachel: der gemeinsame AgentClient des Admin-Bereichs.
-    var overviewLogSource: (any OverviewLogSource)? { agent }
-}
-
-extension AgentClient: OverviewLogSource {
-    func recentLog(maxLines: Int) async throws -> OverviewLogSnapshot {
-        do {
-            let tail = try await tailLog(maxLines: maxLines)
-            return OverviewLogSnapshot(
-                lines: tail.lines,
-                job: tail.job.map { OverviewJobState(running: $0.running, action: $0.action, started: $0.started, rc: $0.rc) })
-        } catch AgentError.notLoggedIn {
-            throw OverviewLogError.notLoggedIn
-        }
-    }
+    /// Log-Quelle für die Log-Kachel. Kommt vom gemeinsamen AgentClient des
+    /// Admin-Bereichs; bis der im Projekt ist, zeigt die Kachel den Login-Hinweis.
+    /// Danach: `extension AgentClient: OverviewLogSource` mit tailLog(maxLines:)
+    /// und hier `agent` zurückgeben.
+    var overviewLogSource: (any OverviewLogSource)? { nil }
 }

@@ -48,6 +48,8 @@ enum OverviewLoad<Value> {
     }
 }
 
+extension OverviewLoad: Sendable where Value: Sendable {}
+
 // MARK: - Log (mediastack-agent /api/log)
 
 struct OverviewJobState: Sendable, Equatable {

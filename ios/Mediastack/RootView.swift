@@ -13,6 +13,11 @@ struct RootView: View {
         } else {
             TabView {
                 NavigationStack {
+                    OverviewView()
+                }
+                .tabItem { Label("Übersicht", systemImage: "square.grid.2x2") }
+
+                NavigationStack {
                     StatusView()
                 }
                 .tabItem { Label("Status", systemImage: "waveform.path.ecg") }

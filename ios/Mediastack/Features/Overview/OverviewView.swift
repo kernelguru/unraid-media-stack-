@@ -8,28 +8,28 @@ struct OverviewView: View {
 
     static let refreshInterval: Duration = .seconds(30)
 
+    // Ohne eigenen NavigationStack: RootView legt jeden Tab in einen.
     var body: some View {
-        NavigationStack {
-            OverviewContent(
-                server: model.server,
-                streams: model.streams,
-                infiniDysk: model.infiniDysk,
-                log: model.log,
-                logNeedsLogin: model.logNeedsLogin,
-                lastRefresh: model.lastRefresh)
-            .navigationTitle("Übersicht")
-            .refreshable { await reload() }
-            .task {
-                while !Task.isCancelled {
-                    await reload()
-                    try? await Task.sleep(for: Self.refreshInterval)
-                }
+        OverviewContent(
+            server: model.server,
+            streams: model.streams,
+            infiniDysk: model.infiniDysk,
+            log: model.log,
+            logNeedsLogin: model.logNeedsLogin,
+            lastRefresh: model.lastRefresh,
+            serverError: store.lastError)
+        .navigationTitle("Übersicht")
+        .refreshable { await reload(includeCatalog: true) }
+        .task {
+            while !Task.isCancelled {
+                await reload()
+                try? await Task.sleep(for: Self.refreshInterval)
             }
         }
     }
 
-    private func reload() async {
-        await store.refresh()
+    private func reload(includeCatalog: Bool = false) async {
+        await store.refresh(includeCatalog: includeCatalog)
         await model.refresh(server: OverviewServerSnapshot(store: store), logSource: store.overviewLogSource)
     }
 }
@@ -42,11 +42,19 @@ struct OverviewContent: View {
     var log: OverviewLoad<OverviewLogSnapshot>
     var logNeedsLogin: Bool
     var lastRefresh: Date?
+    var serverError: String? = nil
 
     private let columns = [GridItem(.adaptive(minimum: 320), spacing: 16, alignment: .top)]
 
     var body: some View {
         ScrollView {
+            if let serverError {
+                Label(serverError, systemImage: "wifi.exclamationmark")
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top])
+            }
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ServicesTile(server: server)
                 StreamsTile(load: streams, serverName: server.mediaServer?.name ?? "Mediaserver")

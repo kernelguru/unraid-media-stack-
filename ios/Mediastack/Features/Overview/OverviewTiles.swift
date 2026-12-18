@@ -27,15 +27,6 @@ struct OverviewTile<Accessory: View, Content: View>: View {
     }
 }
 
-private struct StatusDot: View {
-    var up: Bool?
-    var body: some View {
-        Circle()
-            .fill(up == nil ? Color.gray : (up! ? Color.green : Color.red))
-            .frame(width: 8, height: 8)
-    }
-}
-
 private struct TilePlaceholder: View {
     var text: String
     var systemImage: String = "exclamationmark.triangle"
