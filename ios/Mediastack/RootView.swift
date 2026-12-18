@@ -13,12 +13,22 @@ struct RootView: View {
         } else {
             TabView {
                 NavigationStack {
+                    OverviewView()
+                }
+                .tabItem { Label("Übersicht", systemImage: "square.grid.2x2") }
+
+                NavigationStack {
                     StatusView()
                 }
                 .tabItem { Label("Status", systemImage: "waveform.path.ecg") }
 
                 SeerrView()   // bringt einen eigenen NavigationStack mit
                     .tabItem { Label("Anfragen", systemImage: "film.stack") }
+
+                NavigationStack {
+                    AdminView()
+                }
+                .tabItem { Label("Admin", systemImage: "wrench.and.screwdriver") }
             }
         }
     }
