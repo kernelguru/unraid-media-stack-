@@ -266,7 +266,7 @@ struct LogTile: View {
 
     var body: some View {
         OverviewTile(title: "Letzte Log-Einträge", systemImage: "text.alignleft", tint: .teal) {
-            if let job = load.value?.job { JobBadge(job: job) }
+            if let job = load.value?.job { OverviewJobBadge(job: job) }
         } content: {
             switch load {
             case .idle, .loading:
@@ -292,7 +292,7 @@ struct LogTile: View {
     }
 }
 
-private struct JobBadge: View {
+private struct OverviewJobBadge: View {
     var job: OverviewJobState
 
     var body: some View {

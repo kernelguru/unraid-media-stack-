@@ -22,16 +22,19 @@ jobs:
       - name: Bauen (ohne Signierung)
         working-directory: ios
         run: |
-          set -o pipefail
-          xcodebuild build \
+          if ! xcodebuild build \
             -project Mediastack.xcodeproj \
             -target Mediastack \
             -configuration Release \
             -sdk iphoneos \
             SYMROOT="$PWD/build" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            | tee build.log | grep -E "error:|warning: .*Swift|BUILD" || true
-          test -d build/Release-iphoneos/Mediastack.app
+            > build.log 2>&1; then
+            grep -E "error:" build.log | sort -u || tail -50 build.log
+            exit 1
+          fi
+          grep -E "\*\* BUILD" build.log
+          test -x build/Release-iphoneos/Mediastack.app/Mediastack
 
       - name: IPA packen
         working-directory: ios
