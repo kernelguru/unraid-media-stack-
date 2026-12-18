@@ -28,7 +28,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.7.2"
+SCRIPT_VERSION="4.8.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -101,6 +101,8 @@ ARR_ALLOWED_HOSTS=""
 DASHBOARD_ENABLED=true
 # Reverse Proxy im LAN, über den die Dashboard-Knöpfe gehen dürfen (IPs/Netze, Leerzeichen)
 DASHBOARD_TRUSTED_PROXY=""
+# Zusätzliche Client-Netze für die Knöpfe/iOS-App, z. B. Tailscale "100.64.0.0/10" (CIDR, Leerzeichen)
+DASHBOARD_ALLOW_NETS=""
 
 LANG_CODE="de"                       # Jellyfin-UI/Metadaten
 COUNTRY_CODE="DE"
@@ -592,6 +594,7 @@ write_default_conf() {
 #DESEC_TOKEN=""                      # deSEC-API-Token für DNS-01 und A-Records
 #DASHBOARD_ENABLED=$DASHBOARD_ENABLED  # Seite ohne Login – nur im LAN!
 #DASHBOARD_TRUSTED_PROXY="$DASHBOARD_TRUSTED_PROXY"  # LAN-Proxy für die Knöpfe, z. B. "192.168.1.125"
+#DASHBOARD_ALLOW_NETS="$DASHBOARD_ALLOW_NETS"  # VPN-Netz für Knöpfe/App, z. B. Tailscale "100.64.0.0/10"
 #GITHUB_TOKEN=""                     # privates Repo: Fine-grained Token (Contents: Read-only)
 
 # ---- Ports --------------------------------------------------------------------
@@ -712,7 +715,7 @@ write_agent() {
 # mediastack-agent: Aktionen fürs Dashboard (nur über das Dashboard-nginx, nur LAN).
 # Startet Script-Läufe in einem eigenen Job-Container (überlebt das Neuanlegen
 # von Agent/Dashboard) und startet Container über die Docker-API neu.
-import base64, hmac, http.client, json, os, re, ssl, tempfile, secrets, shlex, shutil, socket, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, hmac, http.client, json, os, re, ssl, tempfile, secrets, shlex, shutil, socket, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONF = json.load(open(os.environ.get("AGENT_CONF", "/app/agent.json")))
@@ -726,7 +729,48 @@ ACTIONS = {"self-update": ["self-update"], "update": ["update"], "full-update": 
 IMG_TTL = 6 * 3600
 images = {"t": 0, "items": [], "busy": False}
 TTL = 8 * 3600
+API_VERSION = 2                      # 2: Sitzungen überstehen Neustarts, /api/info mit containers
 sessions, lock, fails = {}, threading.Lock(), {"n": 0}
+SESS_FILE = f"{STATE}/sessions.json"
+# Sitzungen gelten nur für diese Zugangsdaten (Passwortwechsel meldet alle ab)
+SESS_KEY = hashlib.sha256((CONF["user"] + "\0" + CONF["pass"]).encode()).hexdigest()
+sess_saved = {"t": 0.0}
+
+
+def tok_hash(t):
+    return hashlib.sha256(t.encode()).hexdigest()
+
+
+def load_sessions():
+    """Sitzungen (nur Token-Hashes) vom letzten Lauf übernehmen – Login überlebt Agent-Neustarts/Updates."""
+    try:
+        d = json.load(open(SESS_FILE))
+        if d.get("key") == SESS_KEY:
+            now = time.time()
+            sessions.update({h: float(e) for h, e in (d.get("sessions") or {}).items() if float(e) > now})
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def save_sessions(force=False):
+    """Unter lock aufrufen. Verlängerungen nur höchstens einmal pro Minute schreiben."""
+    now = time.time()
+    if not force and now - sess_saved["t"] < 60:
+        return
+    sess_saved["t"] = now
+    for h in [h for h, e in sessions.items() if e <= now]:
+        sessions.pop(h, None)
+    try:
+        tmp = SESS_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"key": SESS_KEY, "sessions": sessions}, f)
+        os.replace(tmp, SESS_FILE)
+    except OSError:
+        pass
+
+
+load_sessions()
 remote = {"t": 0, "v": None}
 
 
@@ -1199,10 +1243,14 @@ class H(BaseHTTPRequestHandler):
 
     def authed(self):
         t = self.headers.get("X-Auth-Token", "")
+        if not t:
+            return False
+        h = tok_hash(t)
         with lock:
-            exp = sessions.get(t)
+            exp = sessions.get(h)
             if exp and exp > time.time():
-                sessions[t] = time.time() + TTL
+                sessions[h] = time.time() + TTL
+                save_sessions()
                 return True
         return False
 
@@ -1246,7 +1294,15 @@ class H(BaseHTTPRequestHandler):
                     system["mediastack-backdrops"]["summary"] = json.load(open("/themes/backdrops-summary.json"))
             except (OSError, ValueError):
                 pass
-            return self.send(200, {"system": system,
+            containers = []
+            st, lst = docker("GET", "/containers/json?all=1")
+            if st == 200 and isinstance(lst, list):
+                have = {n.lstrip("/"): x for x in lst for n in x.get("Names", [])}
+                for c in CONF["containers"] + ["mediastack-agent"]:
+                    if c in have:
+                        containers.append({"name": c, "running": have[c].get("State") == "running",
+                                           "status": have[c].get("Status")})
+            return self.send(200, {"api": API_VERSION, "system": system, "containers": containers,
                                    "nd_ver": CONF.get("nd_ver", 1), "local": lv, "remote": rv, "update": bool(lv and rv and newer(rv, lv)),
                                    "job": job_state(), "authed": self.authed(),
                                    "images": {"checked": images["t"] or None, "busy": images["busy"],
@@ -1288,12 +1344,16 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401, {"error": "Benutzer oder Passwort falsch"})
             fails["n"] = 0
             t = secrets.token_urlsafe(32)
-            with lock: sessions[t] = time.time() + TTL
-            return self.send(200, {"token": t})
+            with lock:
+                sessions[tok_hash(t)] = time.time() + TTL
+                save_sessions(force=True)
+            return self.send(200, {"token": t, "ttl": TTL})
         if not self.authed():
             return self.send(401, {"error": "Anmeldung erforderlich"})
         if p == "/api/logout":
-            with lock: sessions.pop(self.headers.get("X-Auth-Token", ""), None)
+            with lock:
+                sessions.pop(tok_hash(self.headers.get("X-Auth-Token", "")), None)
+                save_sessions(force=True)
             return self.send(200, {"ok": True})
         if p == "/api/dns/zones":
             try:
@@ -1981,7 +2041,7 @@ PROVIDERS
   # nginx: statische Seite + /api/ an den Agent – nur private Adressen.
   # Proxys werden abgelehnt, außer den in DASHBOARD_TRUSTED_PROXY genannten:
   # deren X-Forwarded-For liefert die echte Client-IP (muss ebenfalls privat sein).
-  local ip realip="" trust="" _tp=$DASHBOARD_TRUSTED_PROXY
+  local ip realip="" trust="" allow="" _tp=$DASHBOARD_TRUSTED_PROXY
   # eigener Proxy: erreicht das Dashboard über das mediastack-Netz
   if proxy_active; then
     _tp+=" $(docker network inspect mediastack -f '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null)"
@@ -1991,10 +2051,15 @@ PROVIDERS
     realip+="set_real_ip_from $ip;"$'\n'; trust+="  $ip 1;"$'\n'
   done
   [[ -n $realip ]] && realip+=$'real_ip_header X-Forwarded-For;\nreal_ip_recursive on;\n'
+  # zusätzliche Client-Netze (z. B. Tailscale 100.64.0.0/10) für Knöpfe und iOS-App
+  for ip in $DASHBOARD_ALLOW_NETS; do
+    [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || { warn "DASHBOARD_ALLOW_NETS: '$ip' ist keine IPv4-Adresse – ignoriert"; continue; }
+    allow+="allow $ip; "
+  done
   {
     printf '%s' "$realip"
     printf 'geo $realip_remote_addr $ms_trusted {\n  default 0;\n%s}\n' "$trust"
-    cat <<'NGX'
+    sed "s|@ALLOW@|$allow|" <<'NGX'
 map "$ms_trusted|$http_x_forwarded_host" $ms_fwdhost { default ""; "~^1\|(?<h>.+)$" $h; }
 server {
   listen 80;
@@ -2006,7 +2071,7 @@ server {
     if ($http_forwarded)       { set $ms_block 1; }
     if ($ms_trusted)           { set $ms_block 0; }
     if ($ms_block)             { return 403; }
-    allow 127.0.0.0/8; allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; deny all;
+    allow 127.0.0.0/8; allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; @ALLOW@deny all;
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $agent http://mediastack-agent:8091;
     proxy_pass $agent;
