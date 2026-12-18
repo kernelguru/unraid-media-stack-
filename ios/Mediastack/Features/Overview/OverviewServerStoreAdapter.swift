@@ -40,9 +40,20 @@ extension OverviewServerSnapshot {
 }
 
 extension ServerStore {
-    /// Log-Quelle für die Log-Kachel. Kommt vom gemeinsamen AgentClient des
-    /// Admin-Bereichs; bis der im Projekt ist, zeigt die Kachel den Login-Hinweis.
-    /// Danach: `extension AgentClient: OverviewLogSource` mit tailLog(maxLines:)
-    /// und hier `agent` zurückgeben.
-    var overviewLogSource: (any OverviewLogSource)? { nil }
+    /// Log-Quelle für die Log-Kachel: der gemeinsame AgentClient des Admin-Bereichs.
+    var overviewLogSource: (any OverviewLogSource)? { agent }
+}
+
+extension AgentClient: OverviewLogSource {
+    func recentLog(maxLines: Int) async throws -> OverviewLogSnapshot {
+        do {
+            let tail = try await tailLog(maxLines: maxLines)
+            let job = tail.job
+            return OverviewLogSnapshot(
+                lines: tail.lines,
+                job: OverviewJobState(running: job.running, action: job.action, started: job.started, rc: job.rc))
+        } catch AgentError.notLoggedIn {
+            throw OverviewLogError.notLoggedIn
+        }
+    }
 }
