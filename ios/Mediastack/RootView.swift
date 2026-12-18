@@ -16,6 +16,9 @@ struct RootView: View {
                     StatusView()
                 }
                 .tabItem { Label("Status", systemImage: "waveform.path.ecg") }
+
+                SeerrView()   // bringt einen eigenen NavigationStack mit
+                    .tabItem { Label("Anfragen", systemImage: "film.stack") }
             }
         }
     }
