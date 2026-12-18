@@ -93,6 +93,8 @@
 
 # LAN-Reverse-Proxy, über den die Dashboard-Knöpfe funktionieren dürfen (nur LAN!)
 #DASHBOARD_TRUSTED_PROXY="192.168.1.125"
+# VPN-Netz für Knöpfe und iOS-App, z. B. Tailscale (WireGuard mit privatem Netz braucht das nicht)
+#DASHBOARD_ALLOW_NETS="100.64.0.0/10"
 
 # InfiniDysk: Arr-Instanzen, Reparatur und Queue-Regeln automatisch setzen (UI dann schreibgeschützt)
 #INFINIDYSK_ARR=true

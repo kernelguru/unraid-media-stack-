@@ -1,0 +1,298 @@
+import SwiftUI
+
+/// Admin-Tab: Script-Läufe (Update, Full-Update, Doctor, Self-Update), Protokoll und Container-Neustarts.
+struct AdminView: View {
+    @Environment(ServerStore.self) private var serverStore
+
+    @State private var info: AgentInfo?
+    @State private var loggedIn = AgentClient.hasCredentials
+    @State private var error: String?
+    @State private var working = false
+    @State private var pendingAction: AgentAction?
+    @State private var pendingRestart: AgentContainer?
+    @State private var showLog = false
+    @State private var notice: String?
+
+    private var jobRunning: Bool { info?.job.running == true }
+
+    var body: some View {
+        List {
+            if let error {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
+
+            if !loggedIn {
+                AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
+            } else {
+                if let notice {
+                    Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
+                }
+                versionSection
+                jobSection
+                actionsSection
+                containersSection
+            }
+        }
+        .navigationTitle("Admin")
+        .refreshable { await reload() }
+        .task(id: loggedIn) {
+            while !Task.isCancelled {
+                await reload()
+                try? await Task.sleep(for: jobRunning ? .seconds(3) : .seconds(15))
+            }
+        }
+        .toolbar {
+            if loggedIn {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Abmelden", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            Task {
+                                await serverStore.agent?.logout()
+                                loggedIn = false
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "person.crop.circle")
+                    }
+                }
+            }
+        }
+        .confirmationDialog(pendingAction.map { "\($0.title) starten?" } ?? "",
+                            isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
+                            titleVisibility: .visible,
+                            presenting: pendingAction) { action in
+            Button("\(action.title) starten") { start(action) }
+        } message: { action in
+            Text(action.summary + " Dienste können währenddessen kurz nicht erreichbar sein.")
+        }
+        .confirmationDialog(pendingRestart.map { "\($0.name) neu starten?" } ?? "",
+                            isPresented: Binding(get: { pendingRestart != nil }, set: { if !$0 { pendingRestart = nil } }),
+                            titleVisibility: .visible,
+                            presenting: pendingRestart) { container in
+            Button("Neu starten", role: .destructive) { restart(container) }
+        }
+        .sheet(isPresented: $showLog) {
+            NavigationStack { AgentLogView() }
+        }
+    }
+
+    // MARK: Abschnitte
+
+    @ViewBuilder private var versionSection: some View {
+        Section("Version") {
+            LabeledContent("Installiert", value: info?.local ?? "–")
+            LabeledContent("Verfügbar", value: info?.remote ?? "–")
+            if info?.update == true {
+                Label("Neue Version verfügbar: Self-Update, danach Update", systemImage: "arrow.up.circle.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    @ViewBuilder private var jobSection: some View {
+        Section("Letzter Lauf") {
+            if let job = info?.job, job.action != nil {
+                Button { showLog = true } label: {
+                    HStack(spacing: 12) {
+                        JobBadge(job: job)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(AgentAction.title(for: job.action)).foregroundStyle(.primary)
+                            Text(jobDetail(job)).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                    }
+                }
+            } else {
+                Button("Protokoll anzeigen") { showLog = true }
+            }
+        }
+    }
+
+    @ViewBuilder private var actionsSection: some View {
+        Section {
+            ForEach(AgentAction.allCases) { action in
+                Button { pendingAction = action } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(action.title, systemImage: action.systemImage)
+                        Text(action.summary).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(jobRunning || working)
+            }
+        } header: {
+            Text("Aktionen")
+        } footer: {
+            if jobRunning { Text("Es läuft gerade ein Lauf. Weitere Aktionen gehen erst danach.") }
+        }
+    }
+
+    @ViewBuilder private var containersSection: some View {
+        Section {
+            if let containers = info?.containers {
+                ForEach(containers) { container in
+                    HStack(spacing: 12) {
+                        Circle().fill(container.running ? Color.green : Color.red).frame(width: 10, height: 10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(container.name)
+                            if let status = container.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        if info?.imageUpdate(for: container.name) == true {
+                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
+                                .accessibilityLabel("Neues Image verfügbar")
+                        }
+                        Button { pendingRestart = container } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(working)
+                        .accessibilityLabel("\(container.name) neu starten")
+                    }
+                }
+            } else if info != nil {
+                Text("Die Container-Liste braucht mediastack 4.8.0 oder neuer. Bitte Self-Update und Update ausführen.")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Container")
+        } footer: {
+            if info?.images?.items.contains(where: { $0.update == true }) == true {
+                Text("Orange markierte Container haben ein neues Image. Full-Update lädt es.")
+            }
+        }
+    }
+
+    // MARK: Aktionen
+
+    private func reload() async {
+        guard loggedIn, let agent = serverStore.agent else { return }
+        do {
+            info = try await agent.info()      // erneuert eine abgelaufene Sitzung
+            error = nil
+        } catch AgentError.notLoggedIn {
+            loggedIn = false
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func start(_ action: AgentAction) {
+        guard let agent = serverStore.agent else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                try await agent.run(action)
+                notice = nil
+                showLog = true
+                await reload()
+            } catch AgentError.notLoggedIn {
+                loggedIn = false
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func restart(_ container: AgentContainer) {
+        guard let agent = serverStore.agent else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                try await agent.restart(container: container.name)
+                notice = container.name == "mediastack-backdrops"
+                    ? "Backdrops-Lauf angestoßen."
+                    : "\(container.name) wird neu gestartet."
+                error = nil
+                try? await Task.sleep(for: .seconds(3))
+                await reload()
+            } catch AgentError.notLoggedIn {
+                loggedIn = false
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func jobDetail(_ job: AgentJob) -> String {
+        let when = job.startedDate.map { $0.formatted(.relative(presentation: .named)) } ?? ""
+        if job.running { return "läuft seit \(when)" }
+        switch job.rc {
+        case 0: return "erfolgreich, gestartet \(when)"
+        case -1: return "abgebrochen, gestartet \(when)"
+        case let rc?: return "Fehler (Exit \(rc)), gestartet \(when)"
+        case nil: return "gestartet \(when)"
+        }
+    }
+}
+
+struct JobBadge: View {
+    let job: AgentJob
+
+    var body: some View {
+        if job.running {
+            ProgressView()
+        } else if job.succeeded == true {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        } else if job.succeeded == false {
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        } else {
+            Image(systemName: "circle.dashed").foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Anmeldung mit dem Admin-Login der Apps (ADMIN_USER / ADMIN_PASS).
+private struct AgentLoginSection: View {
+    @Environment(ServerStore.self) private var serverStore
+    var onSuccess: () -> Void
+
+    @State private var user = AgentClient.savedUser ?? "admin"
+    @State private var password = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        Section {
+            TextField("Benutzer", text: $user)
+                .textContentType(.username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField("Passwort", text: $password)
+                .textContentType(.password)
+                .onSubmit(submit)
+            Button(action: submit) {
+                if busy { ProgressView() } else { Text("Anmelden") }
+            }
+            .disabled(busy || user.isEmpty || password.isEmpty)
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Admin-Login")
+        } footer: {
+            Text("Derselbe Login wie für Radarr, Sonarr und Jellyfin. Er wird nur in der Keychain dieses Geräts gespeichert.")
+        }
+    }
+
+    private func submit() {
+        guard let agent = serverStore.agent, !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await agent.login(user: user.trimmingCharacters(in: .whitespaces), password: password)
+                password = ""
+                onSuccess()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
