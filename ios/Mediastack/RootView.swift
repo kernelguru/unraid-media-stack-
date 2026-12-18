@@ -1,0 +1,22 @@
+import SwiftUI
+
+/// Einstieg: ohne gespeicherten Server die Einrichtung, sonst die Tabs.
+/// Weitere Features hängen hier ihren Tab an.
+struct RootView: View {
+    @Environment(ServerStore.self) private var serverStore
+
+    var body: some View {
+        if serverStore.config == nil {
+            NavigationStack {
+                SetupView()
+            }
+        } else {
+            TabView {
+                NavigationStack {
+                    StatusView()
+                }
+                .tabItem { Label("Status", systemImage: "waveform.path.ecg") }
+            }
+        }
+    }
+}
