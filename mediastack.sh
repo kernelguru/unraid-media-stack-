@@ -29,7 +29,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.11.0"
+SCRIPT_VERSION="4.12.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -143,7 +143,8 @@ RCLONE_PLG_CONF="/boot/config/plugins/rclone/.rclone.conf"
 
 # Images
 IMG_INFINIDYSK="ghcr.io/infinidysk/infinidysk:latest"   # ggf. anpassen!
-IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:latest"   # 2.x (Rust, eingebauter Mount); startet ein neues Image nicht, Rollback auf das letzte stabile
+INFINIDYSK_CHANNEL="latest"             # InfiniDysk 2.x: latest (Releases) oder nightly (täglicher Build, kann wackeln)
+IMG_INFINIDYSK2=""                      # leer = ghcr.io/infinidysk/infinidysk-next:<INFINIDYSK_CHANNEL>; startet ein neues Image nicht, Rollback auf das letzte stabile
 IMG_RCLONE="rclone/rclone:latest"
 IMG_PROWLARR="lscr.io/linuxserver/prowlarr:latest"
 IMG_RADARR="lscr.io/linuxserver/radarr:latest"
@@ -289,7 +290,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR NZBHYDRA_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_CHANNEL NZBHYDRA_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -316,6 +317,8 @@ if [[ -f $SETTINGS_FILE ]]; then
   done < "$SETTINGS_FILE"
 fi
 (( ${#TRASH_PROFILES[@]} )) || TRASH_PROFILES=(german-hd-bluray-web german-uhd-bluray-web)
+case ${INFINIDYSK_CHANNEL:-latest} in latest|nightly) ;; *) INFINIDYSK_CHANNEL=latest ;; esac
+[[ -n $IMG_INFINIDYSK2 ]] || IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:$INFINIDYSK_CHANNEL"
 [[ -z $PROXY_NETWORK && $PLATFORM == unraid ]] && PROXY_NETWORK=br0
 RC_USER=${RC_USER:-rclone}; RC_PASS_CONF=${RC_PASS:-}
 # Mediaserver: mediastack.conf > gespeicherte Wahl > (Erstinstallation: Frage)
@@ -1636,6 +1639,19 @@ PYAGENT
   "label": "Arr-Anbindung, Reparatur, Queue-Regeln",
   "type": "bool",
   "effect": "InfiniDysk wird neu angelegt"
+ },
+ {
+  "key": "INFINIDYSK_CHANNEL",
+  "group": "rclone & InfiniDysk",
+  "label": "InfiniDysk 2.x: Version",
+  "type": "select",
+  "options": [
+   "latest",
+   "nightly"
+  ],
+  "help": "nightly = täglicher Build. Startet er nicht, läuft automatisch wieder die letzte stabile Version",
+  "warn": "Zurück von nightly auf latest klappt nur, wenn latest die Datenbank von nightly lesen kann – sonst bleibt per Rollback nightly.",
+  "effect": "InfiniDysk 2.x wird neu angelegt"
  },
  {
   "key": "NZBHYDRA_ENABLED",
@@ -3714,12 +3730,12 @@ nd_start2() {
     fi
   fi
   run_ct infinidysk $P_INFINIDYSK "" -- \
-    --platform linux/amd64 "${env[@]}" -p "$P_INFINIDYSK:3000" "${vol[@]}" \
+    --platform "$ND2_PLATFORM" "${env[@]}" -p "$P_INFINIDYSK:3000" "${vol[@]}" \
     "${ND2_IMG:-$IMG_INFINIDYSK2}"
 }
 
 # ---- InfiniDysk 2.x: latest mit automatischem Rollback ---------------------------------
-# 2.x läuft auf IMG_INFINIDYSK2 (latest). Startet ein neues Image nicht sauber (Absturz, Neustart-
+# 2.x läuft auf IMG_INFINIDYSK2 (latest oder nightly, INFINIDYSK_CHANNEL). Startet ein neues Image nicht sauber (Absturz, Neustart-
 # Schleife, kein /healthz, falsche Architektur wie beim kaputten ARM-Image), kommt das zuletzt
 # funktionierende zurück, samt der Konfiguration von vor dem Update (neue Versionen migrieren die DB).
 #   ND2_STABLE_TAG             lokaler Tag des letzten Images, das sauber lief
@@ -3731,9 +3747,13 @@ ND2_FALLBACK_IMG="ghcr.io/infinidysk/infinidysk-next:v2.1.0"   # bekannt gut, fa
 ND2_BACKUP="$APPDATA/infinidysk-2.pre-update"
 ND2_START_TIMEOUT=${ND2_START_TIMEOUT:-300}
 ND2_TRIAL=0
+# Architektur: die des Docker-Hosts (Unraid/x86 -> linux/amd64, ARM-Server -> linux/arm64). Die Images sind
+# Multi-Arch (amd64 + arm64); fest angegeben, damit nie das falsche (z. B. kaputte ARM-)Image gezogen wird.
+ND2_PLATFORM=${ND2_PLATFORM:-linux/$(docker version -f '{{.Server.Arch}}' 2>/dev/null || echo amd64)}
+[[ $ND2_PLATFORM =~ ^linux/(amd64|arm64)$ ]] || ND2_PLATFORM=linux/amd64
 
 nd2_id()  { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null; }
-nd2_amd64() { [[ $(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null) == linux/amd64 ]]; }
+nd2_arch_ok() { [[ $(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null) == "$ND2_PLATFORM" ]]; }
 nd2_repo() { local r=${IMG_INFINIDYSK2%%@*}; [[ ${r##*/} == *:* ]] && r=${r%:*}; echo "$r"; }
 nd2_ver() {  # image -> Version (OCI-Label) oder kurze ID
   local v id; v=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null || true)
@@ -3761,7 +3781,7 @@ nd2_have_stable() {
   local ref dig; dig=$(sed -n 's/^digest=//p' "$STATE_DIR/infinidysk2.stable" 2>/dev/null || true)
   for ref in $dig "$ND2_FALLBACK_IMG"; do
     printf '    lade stabile InfiniDysk-Version %s ' "$ref"
-    if docker pull -q --platform linux/amd64 "$ref" >/dev/null 2>&1 && nd2_amd64 "$ref" \
+    if docker pull -q --platform "$ND2_PLATFORM" "$ref" >/dev/null 2>&1 && nd2_arch_ok "$ref" \
        && docker tag "$ref" "$ND2_STABLE_TAG" >/dev/null 2>&1; then echo " ok"; return 0; fi
     echo " fehlgeschlagen"
   done
@@ -3779,20 +3799,20 @@ nd2_pick() {
   fi
   if ! nd2_id "$IMG_INFINIDYSK2" >/dev/null; then
     printf '    lade %s ' "$IMG_INFINIDYSK2"
-    if docker pull -q --platform linux/amd64 "$IMG_INFINIDYSK2" >/dev/null 2>&1; then echo " ok"
+    if docker pull -q --platform "$ND2_PLATFORM" "$IMG_INFINIDYSK2" >/dev/null 2>&1; then echo " ok"
     else
       echo " fehlgeschlagen"
-      nd2_have_stable && { ND2_IMG=$ND2_STABLE_TAG; warn "InfiniDysk: latest nicht ladbar – nehme die stabile Version"; }
+      nd2_have_stable && { ND2_IMG=$ND2_STABLE_TAG; warn "InfiniDysk: $IMG_INFINIDYSK2 nicht ladbar – nehme die stabile Version"; }
       return 0
     fi
   fi
   local id; id=$(nd2_id "$IMG_INFINIDYSK2")
-  if ! nd2_amd64 "$id"; then
-    warn "InfiniDysk: $IMG_INFINIDYSK2 ist kein linux/amd64-Image ($(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$id"))"
+  if ! nd2_arch_ok "$id"; then
+    warn "InfiniDysk: $IMG_INFINIDYSK2 ist kein $ND2_PLATFORM-Image ($(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$id"))"
     echo "$id" > "$STATE_DIR/infinidysk2.bad"
   fi
   if [[ $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$id" ]] && nd2_have_stable; then
-    log "InfiniDysk: latest ($(nd2_ver "$id")) ist als defekt gemerkt – bleibe auf $(nd2_ver "$ND2_STABLE_TAG")"
+    log "InfiniDysk: ${IMG_INFINIDYSK2##*:} ($(nd2_ver "$id")) ist als defekt gemerkt – bleibe auf $(nd2_ver "$ND2_STABLE_TAG")"
     ND2_IMG=$ND2_STABLE_TAG
   fi
   return 0
@@ -3898,7 +3918,7 @@ nd_migrate() {
   ND_FAIL=""
   log "InfiniDysk 1.x → 2.x"
   printf '    lade %s ' "$IMG_INFINIDYSK2"
-  docker pull -q --platform linux/amd64 "$IMG_INFINIDYSK2" >/dev/null 2>&1 || { echo; ND_FAIL="Image $IMG_INFINIDYSK2 nicht ladbar"; return 1; }
+  docker pull -q --platform "$ND2_PLATFORM" "$IMG_INFINIDYSK2" >/dev/null 2>&1 || { echo; ND_FAIL="Image $IMG_INFINIDYSK2 nicht ladbar"; return 1; }
   echo " ok"
   if [[ -f $APPDATA/infinidysk/db.sqlite || -n $(ls -A "$APPDATA/infinidysk" 2>/dev/null) ]]; then
     exists infinidysk && docker stop -t 60 infinidysk >/dev/null 2>&1
@@ -3909,7 +3929,7 @@ nd_migrate() {
     log "  Konfiguration kopiert nach $APPDATA/infinidysk-2 (1.x bleibt unverändert)"
     log "  Trockenlauf (import-report):"
     local rc=0
-    docker run --rm --platform linux/amd64 -e "TZ=$TZ" -v "$APPDATA/infinidysk-2:/config" "$IMG_INFINIDYSK2" import-report 2>&1 \
+    docker run --rm --platform "$ND2_PLATFORM" -e "TZ=$TZ" -v "$APPDATA/infinidysk-2:/config" "$IMG_INFINIDYSK2" import-report 2>&1 \
       | sed 's/^/      /' || rc=$?
     if (( rc )); then
       ND_FAIL="import-report meldet einen Fehler (Exit $rc)"; docker start infinidysk >/dev/null 2>&1 || true; return 1
@@ -4409,14 +4429,14 @@ case "$CMD" in
       _img=$(docker inspect -f '{{.Config.Image}}' "$c"); _old=$(docker inspect -f '{{.Image}}' "$c")
       _pf=()
       # InfiniDysk 2.x: immer gegen latest prüfen (auch wenn gerade die stabile Version läuft)
-      if [[ $c == infinidysk && $(nd_ver) == 2 ]]; then _img=$IMG_INFINIDYSK2; _pf=(--platform linux/amd64); fi
+      if [[ $c == infinidysk && $(nd_ver) == 2 ]]; then _img=$IMG_INFINIDYSK2; _pf=(--platform "$ND2_PLATFORM"); fi
       log "Hole $_img"
       docker pull -q "${_pf[@]}" "$_img" >/dev/null || die "Pull fehlgeschlagen: $_img"
       _new=$(docker image inspect -f '{{.Id}}' "$_img")
       if [[ $_new == "$_old" ]]; then
         log "$c: Image ist bereits aktuell"
       elif [[ $c == infinidysk && $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$_new" ]]; then
-        log "$c: latest ist die Version, die zuletzt nicht startete – bleibt auf der stabilen"
+        log "$c: $IMG_INFINIDYSK2 ist die Version, die zuletzt nicht startete – bleibt auf der stabilen"
       else
         remove_ct "$c" && log "$c: neues Image – wird neu angelegt (Daten bleiben)"
       fi
@@ -4555,7 +4575,7 @@ if (( PULL )); then
       IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
       IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
     esac
-    _pf=(); [[ $v == IMG_INFINIDYSK2 ]] && _pf=(--platform linux/amd64)
+    _pf=(); [[ $v == IMG_INFINIDYSK2 ]] && _pf=(--platform "$ND2_PLATFORM")
     docker pull -q "${_pf[@]}" "${!v}" >/dev/null && echo "    ${!v}" || warn "Pull fehlgeschlagen: ${!v}"
   done
 fi
