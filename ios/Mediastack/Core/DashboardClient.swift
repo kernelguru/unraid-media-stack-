@@ -47,6 +47,7 @@ struct DashboardClient {
             var keys: [String: String] = [:]
             for app in secrets.apps {
                 if let key = app.key, !key.isEmpty { keys[app.id] = key }
+                if let key = app.adminKey, !key.isEmpty { keys[KeychainStore.adminKeyID(for: app.id)] = key }
             }
             return CatalogResult(catalog: catalog, keys: keys)
         } catch {

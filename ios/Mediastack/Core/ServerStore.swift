@@ -116,6 +116,11 @@ final class ServerStore {
         KeychainStore.get(KeychainStore.apiKeyAccount(for: app.id))
     }
 
+    /// Zweiter Schlüssel aus apps.json ("admin_key"), z. B. Admin-API von InfiniDysk 2.x.
+    func adminKey(for app: DashboardApp) -> String? {
+        KeychainStore.get(KeychainStore.apiKeyAccount(for: KeychainStore.adminKeyID(for: app.id)))
+    }
+
     // MARK: intern
 
     private func apply(catalog: AppCatalog) {
@@ -129,6 +134,8 @@ final class ServerStore {
     private func storeKeys(_ keys: [String: String], apps: [DashboardApp]) {
         for app in apps {
             KeychainStore.set(keys[app.id], for: KeychainStore.apiKeyAccount(for: app.id))
+            let admin = KeychainStore.adminKeyID(for: app.id)
+            KeychainStore.set(keys[admin], for: KeychainStore.apiKeyAccount(for: admin))
         }
     }
 }

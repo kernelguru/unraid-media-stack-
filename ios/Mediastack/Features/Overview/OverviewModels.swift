@@ -12,6 +12,8 @@ struct OverviewEndpoint: Sendable, Equatable {
     var name: String          // Anzeigename aus apps.json ("Jellyfin", "Emby", "InfiniDysk")
     var baseURL: URL          // z.B. http://192.168.1.10:8096/ oder https://jellyfin.example.lan/
     var apiKey: String?       // aus apps.json "key"
+    var adminKey: String? = nil   // aus apps.json "admin_key" (InfiniDysk 2.x, Admin-API)
+    var ndVersion: Int? = nil     // aus apps.json "nd_ver" (2 = InfiniDysk 2.x)
 }
 
 struct OverviewServiceState: Sendable, Equatable, Identifiable {

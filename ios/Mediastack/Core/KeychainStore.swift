@@ -8,6 +8,8 @@ enum KeychainStore {
 
     /// Account-Name für den API-Key einer App aus apps.json.
     static func apiKeyAccount(for appID: String) -> String { "apikey.\(appID)" }
+    /// Schlüssel-ID des zweiten Keys einer App (Keychain-Account apikey.<ct>.admin)
+    static func adminKeyID(for appID: String) -> String { "\(appID).admin" }
 
     static func get(_ account: String) -> String? {
         var query = baseQuery(account)

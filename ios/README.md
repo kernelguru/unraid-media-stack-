@@ -1,6 +1,6 @@
 # Mediastack iOS-App
 
-SwiftUI-App für den Media-Stack aus `mediastack.sh`. Version 0.1: Server einrichten und Status anzeigen.
+SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.2.0 (Build 2), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
 
 ## Öffnen und starten
 
@@ -15,6 +15,8 @@ Mindestversion: iOS 17.
 - **Einrichtung:** IP des Servers eingeben (oder `IP:Port` bzw. eine volle URL). Die App lädt `apps.json` und `status.json` vom Dashboard (Port 8090), zeigt die gefundenen Dienste und speichert erst nach Bestätigung.
 - **Schlüssel:** Die Keys aus `apps.json` werden ausschließlich in der Keychain gespeichert (`AfterFirstUnlockThisDeviceOnly`, kein iCloud-Backup). In UserDefaults liegen nur die Server-Adresse und die App-Liste ohne Keys.
 - **Status:** Welche Dienste online sind und ob der rclone-Mount läuft, aus `status.json`. Aktualisiert alle 30 Sekunden, *Ziehen zum Aktualisieren* lädt auch `apps.json` neu. Älter als 5 Minuten gilt wie im Web-Dashboard als veraltet.
+- **Übersicht (live):** Kacheln für Dienste, laufende Streams, InfiniDysk-Warteschlange und Log. Aktualisiert sich selbst, solange sie offen ist: InfiniDysk-Live-Werte alle 2 s, Streams alle 4 s, der Rest alle 16 s.
+- **InfiniDysk live (nur 2.x):** Lesedurchsatz, Download von den Providern, aktive Lesevorgänge (Datei, Client, Rate, Fortschritt), je Provider Rate, Verbindungen aktiv/max, Abruffehler pro Minute und Zustand (verbunden, pausiert, Login abgelehnt). Quelle ist `GET /api/v1/live` der InfiniDysk-Admin-API mit `X-Api-Key`; den Key setzt mediastack ab 4.10.0 (`ND_ADMIN_KEY`) und liefert ihn in `apps.json` als `admin_key` mit.
 - **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container einzeln neu starten oder aktualisieren (Image laden, ab mediastack 4.9.0). Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
 - **Server trennen** (Menü oben rechts) löscht Adresse und alle Keys.
 

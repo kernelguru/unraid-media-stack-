@@ -29,7 +29,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.9.0"
+SCRIPT_VERSION="4.10.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2508,6 +2508,12 @@ write_dashboard() {
       app("Prowlarr";   "Indexer";                     $ppr; "/ping";          "prowlarr";  $kpr),
       app("InfiniDysk"; "Usenet-Streaming";          $pnd; "/";              "nzbget";    $knd)
     ]}' > "$DASH_DIR/apps.json"
+  # InfiniDysk 2.x: Version und Admin-API-Key (Live-Werte in der iOS-App)
+  if [[ $(nd_ver) == 2 ]]; then
+    jq --arg k "${ND_ADMIN_KEY:-}" '.apps |= map(if .name == "InfiniDysk" then . + {nd_ver: 2}
+                                       + (if $k != "" then {admin_key: $k} else {} end) else . end)' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
   if [[ $WHISPARR_ENABLED == true ]]; then
     local wkey; wkey=$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$APPDATA/whisparr/config.xml" 2>/dev/null)
     jq --arg u "http://$SERVER_IP:$P_WHISPARR/" --arg i "$ICON/whisparr.png" --arg k "$wkey" \
@@ -3670,9 +3676,11 @@ nd_start2() {
   [[ -n ${NZBDAV_API_KEY:-} ]] || { NZBDAV_API_KEY=$(genkey); save_secret NZBDAV_API_KEY "$NZBDAV_API_KEY"; }
   [[ -n ${WEBDAV_USER:-} ]]    || { WEBDAV_USER=webdav;      save_secret WEBDAV_USER "$WEBDAV_USER"; }
   [[ -n ${WEBDAV_PASS:-} ]]    || { WEBDAV_PASS=$(genkey);   save_secret WEBDAV_PASS "$WEBDAV_PASS"; }
+  # Admin-API-Key (X-Api-Key, getrennt vom SAB-Key): für die Live-Werte in der iOS-App (/api/v1/live)
+  [[ -n ${ND_ADMIN_KEY:-} ]]   || { ND_ADMIN_KEY=$(genkey);  save_secret ND_ADMIN_KEY "$ND_ADMIN_KEY"; }
   local env=(-e "PUID=$PUID" -e "PGID=$PGID" -e "TZ=$TZ"
              -e "INFINIDYSK__MOUNT__DIR=$MOUNT_CT"
-             -e "INFINIDYSK__SAB__API_KEY=$NZBDAV_API_KEY"
+             -e "INFINIDYSK__SAB__API_KEY=$NZBDAV_API_KEY" -e "INFINIDYSK__AUTH__API_KEY=$ND_ADMIN_KEY"
              -e "INFINIDYSK__WEBDAV__USER=$WEBDAV_USER" -e "INFINIDYSK__WEBDAV__PASSWORD=$WEBDAV_PASS")
   local vol=(-v "$APPDATA/infinidysk-2:/config") cats
   # Admin-Konto nur, wenn noch keins existiert (Neuinstallation); mind. 8 Zeichen

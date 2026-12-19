@@ -12,6 +12,12 @@ final class OverviewModel {
     private(set) var log: OverviewLoad<OverviewLogSnapshot> = .idle
     private(set) var logNeedsLogin = false
     private(set) var lastRefresh: Date?
+    /// Live-Werte von InfiniDysk 2.x; nil = Kachel ausblenden (1.x)
+    private(set) var infiniDyskLive: OverviewLoad<InfiniDyskLive>? = nil
+    private(set) var lastLiveRefresh: Date?
+    private var providerWindow = InfiniDyskProviderWindow()
+    /// InfiniDysk ohne Live-API (404): nicht alle 2 s erneut fragen
+    private var liveUnsupportedAt: URL?
 
     static let logLines = 8
 
@@ -26,13 +32,55 @@ final class OverviewModel {
         async let s = Self.loadStreams(snapshot.mediaServer)
         async let i = Self.loadInfiniDysk(snapshot.infiniDysk)
         async let l = Self.loadLog(logSource)
-        let (streamsResult, infiniResult, logResult) = await (s, i, l)
+        async let v: Void = refreshLive()
+        let (streamsResult, infiniResult, logResult, _) = await (s, i, l, v)
 
         streams = streamsResult
         infiniDysk = infiniResult
         log = logResult.load
         logNeedsLogin = logResult.needsLogin
         lastRefresh = .now
+    }
+
+    /// Schnelle Runde zwischen den vollen Aktualisierungen: laufende Streams und
+    /// InfiniDysk-Live-Werte (Server misst alle 2 s).
+    func refreshFast(includeStreams: Bool) async {
+        async let v: Void = refreshLive()
+        if includeStreams {
+            let result = await Self.loadStreams(server.mediaServer)
+            // Bei einem kurzen Aussetzer die letzte Liste stehen lassen
+            if result.value != nil || streams.value == nil { streams = result }
+        }
+        await v
+    }
+
+    private func refreshLive() async {
+        guard let ep = server.infiniDysk else { infiniDyskLive = nil; return }
+        let hasKey = !(ep.adminKey ?? "").isEmpty
+        guard hasKey || ep.ndVersion == 2 else {
+            // Altes Script (ohne nd_ver/admin_key) oder InfiniDysk 1.x: nicht abfragen
+            infiniDyskLive = nil
+            return
+        }
+        if liveUnsupportedAt == ep.baseURL { infiniDyskLive = nil; return }
+        var isFailed = false
+        if case .failed? = infiniDyskLive { isFailed = true }
+        if isFailed && !hasKey { return }   // Hinweis steht schon, ohne Key nicht weiter fragen
+        if infiniDyskLive?.value == nil && !isFailed { infiniDyskLive = .loading }
+        do {
+            let live = try await InfiniDyskLiveClient(endpoint: ep).live()
+            infiniDyskLive = .loaded(providerWindow.add(live))
+            lastLiveRefresh = .now
+        } catch InfiniDyskLiveError.unsupported {
+            liveUnsupportedAt = ep.baseURL
+            infiniDyskLive = nil
+        } catch {
+            // Bei Aussetzern die letzten Werte zeigen, bis es wieder klappt
+            if infiniDyskLive?.value == nil || error is InfiniDyskLiveError {
+                providerWindow.reset()
+                infiniDyskLive = .failed(Self.message(for: error))
+            }
+        }
     }
 
     // MARK: - Einzelne Quellen

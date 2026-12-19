@@ -1,12 +1,17 @@
 import SwiftUI
 
 /// Übersicht mit Kacheln: Dienste, laufende Streams, InfiniDysk, letzte Log-Zeilen.
-/// Lädt beim Erscheinen, danach alle 30 s und per Pull-to-Refresh.
+/// Live: alle 2 s InfiniDysk-Live-Werte, alle 4 s die Streams, alle 16 s alles
+/// (Dienststatus, Log, Warteschlange). Läuft nur, solange die Übersicht sichtbar
+/// und die App im Vordergrund ist. Pull-to-Refresh lädt zusätzlich apps.json neu.
 struct OverviewView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = OverviewModel()
 
-    static let refreshInterval: Duration = .seconds(30)
+    static let tick: Duration = .seconds(2)
+    static let streamsEvery = 2      // Ticks
+    static let fullEvery = 8         // Ticks
 
     // Ohne eigenen NavigationStack: RootView legt jeden Tab in einen.
     var body: some View {
@@ -17,13 +22,25 @@ struct OverviewView: View {
             log: model.log,
             logNeedsLogin: model.logNeedsLogin,
             lastRefresh: model.lastRefresh,
-            serverError: store.lastError)
+            serverError: store.lastError,
+            infiniDyskLive: model.infiniDyskLive,
+            liveUpdated: model.lastLiveRefresh)
         .navigationTitle("Übersicht")
         .refreshable { await reload(includeCatalog: true) }
-        .task {
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            var tick = 0
+            var first = true
             while !Task.isCancelled {
-                await reload()
-                try? await Task.sleep(for: Self.refreshInterval)
+                if tick % Self.fullEvery == 0 {
+                    // Beim ersten Mal auch apps.json, damit neue Schlüssel (z. B. InfiniDysk-Admin-Key) ankommen
+                    await reload(includeCatalog: first)
+                    first = false
+                } else {
+                    await model.refreshFast(includeStreams: tick % Self.streamsEvery == 0)
+                }
+                tick += 1
+                try? await Task.sleep(for: Self.tick)
             }
         }
     }
@@ -43,6 +60,8 @@ struct OverviewContent: View {
     var logNeedsLogin: Bool
     var lastRefresh: Date?
     var serverError: String? = nil
+    var infiniDyskLive: OverviewLoad<InfiniDyskLive>? = nil
+    var liveUpdated: Date? = nil
 
     private let columns = [GridItem(.adaptive(minimum: 320), spacing: 16, alignment: .top)]
 
@@ -60,16 +79,22 @@ struct OverviewContent: View {
                 StreamsTile(load: streams, serverName: server.mediaServer?.name ?? "Mediaserver")
                 InfiniDyskTile(load: infiniDysk, online: server.isUp("InfiniDysk"),
                                mountOK: server.mountOK, mountDetail: server.mountDetail)
+                if let infiniDyskLive {
+                    InfiniDyskLiveTile(load: infiniDyskLive, updated: liveUpdated)
+                }
                 LogTile(load: log, needsLogin: logNeedsLogin)
             }
             .padding()
 
-            if let lastRefresh {
-                Text("Aktualisiert \(lastRefresh, format: .dateTime.hour().minute().second())")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.bottom)
+            VStack(spacing: 2) {
+                if let lastRefresh {
+                    Text("Aktualisiert \(lastRefresh, format: .dateTime.hour().minute().second())")
+                }
+                Text(AppInfo.versionText)
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.bottom)
         }
         .background(Color(.systemGroupedBackground))
     }
@@ -83,7 +108,9 @@ struct OverviewContent: View {
             infiniDysk: .loaded(.preview),
             log: .loaded(.preview),
             logNeedsLogin: false,
-            lastRefresh: .now)
+            lastRefresh: .now,
+            infiniDyskLive: .loaded(.preview),
+            liveUpdated: .now)
         .navigationTitle("Übersicht")
     }
 }
@@ -142,4 +169,27 @@ extension OverviewLogSnapshot {
         lines: ["── rclone-Mount: Prüfung 1 ──", "✓ InfiniDysk erreichbar", "✓ WebDAV antwortet",
                 "✓ Mount /mnt/user/media/nzbdav enthält Dateien", "rclone-Mount ist in Ordnung."],
         job: OverviewJobState(running: false, action: "doctor", started: "2026-12-18T21:20:00+01:00", rc: 0))
+}
+
+extension InfiniDyskLive {
+    static let preview = InfiniDyskLive(
+        at: .now, readBps: 38_400_000, fetchBps: 41_200_000,
+        requestsMinute: 5_310, failuresMinute: 3, readMinute: 2_300_000_000, budgetWaiters: 0,
+        providers: [
+            InfiniDyskLiveProvider(id: "a", name: "Newshosting", priority: 0, bps: 36_900_000,
+                                   active: 38, open: 50, maxConnections: 50, connecting: 0,
+                                   requests: 170, failures: 0, requestsMinute: 4_900, failuresMinute: 0,
+                                   state: .connected),
+            InfiniDyskLiveProvider(id: "b", name: "Eweka (Backup)", priority: 1, bps: 4_300_000,
+                                   active: 6, open: 6, maxConnections: 20, connecting: 2,
+                                   requests: 14, failures: 1, requestsMinute: 410, failuresMinute: 3,
+                                   state: .connected),
+        ],
+        reads: [
+            InfiniDyskLiveRead(id: 1, name: "Severance.S02E04.2160p.WEB.mkv", client: "jellyfin", delivery: "fuse",
+                               bps: 31_000_000, progress: 0.42, stalls: 0, waiting: nil, sources: ["Newshosting"]),
+            InfiniDyskLiveRead(id: 2, name: "Dune.Part.Two.2024.2160p.mkv", client: "rclone", delivery: "webdav",
+                               bps: 7_400_000, progress: 0.81, stalls: 2, waiting: nil, sources: ["Newshosting", "Eweka (Backup)"]),
+        ],
+        imports: 0)
 }

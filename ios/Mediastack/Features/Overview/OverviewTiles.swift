@@ -303,3 +303,178 @@ private struct OverviewJobBadge: View {
         }
     }
 }
+
+// MARK: - InfiniDysk 2.x live (Durchsatz, Provider, Lesevorgänge)
+
+struct InfiniDyskLiveTile: View {
+    var load: OverviewLoad<InfiniDyskLive>
+    var updated: Date?
+
+    var body: some View {
+        OverviewTile(title: "InfiniDysk live", systemImage: "gauge.with.dots.needle.67percent", tint: .teal) {
+            if let updated {
+                HStack(spacing: 4) {
+                    Circle().fill(Color.green).frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(updated, format: .dateTime.hour().minute().second())
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+        } content: {
+            switch load {
+            case .idle, .loading:
+                TileLoading()
+            case .failed(let msg):
+                TilePlaceholder(text: msg)
+            case .loaded(let live):
+                content(live)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ live: InfiniDyskLive) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            LiveFigure(title: "Lesedurchsatz", value: OverviewFormat.rate(live.readBps), systemImage: "play.circle")
+            LiveFigure(title: "Von Providern", value: OverviewFormat.rate(live.fetchBps), systemImage: "arrow.down.circle")
+        }
+        HStack(alignment: .top, spacing: 12) {
+            LiveFigure(title: "Lesevorgänge", value: "\(live.reads.count)", systemImage: "eye", small: true)
+            LiveFigure(title: "Verbindungen", value: "\(live.activeConnections)/\(live.maxConnections)",
+                       systemImage: "point.3.connected.trianglepath.dotted", small: true)
+            LiveFigure(title: "Fehler/min", value: "\(live.failuresMinute)", systemImage: "exclamationmark.triangle",
+                       small: true, tint: live.failuresMinute > 0 ? .red : nil)
+        }
+        Text("\(live.requestsMinute) Abrufe und \(OverviewFormat.bytes(live.readMinute)) gelesen in der letzten Minute"
+             + (live.budgetWaiters > 0 ? " · \(live.budgetWaiters) warten auf Puffer" : "")
+             + (live.imports > 0 ? " · \(live.imports) Import(e)" : ""))
+            .font(.caption2).foregroundStyle(.secondary)
+
+        if !live.providers.isEmpty {
+            Divider()
+            Text("Provider").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(live.providers) { LiveProviderRow(provider: $0) }
+            }
+        }
+
+        Divider()
+        Text("Aktive Lesevorgänge").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        if live.reads.isEmpty {
+            TilePlaceholder(text: "Gerade liest niemand", systemImage: "moon.zzz")
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(live.reads.sorted { $0.bps > $1.bps }.prefix(5)) { LiveReadRow(read: $0) }
+                if live.reads.count > 5 {
+                    Text("+ \(live.reads.count - 5) weitere").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct LiveFigure: View {
+    var title: String
+    var value: String
+    var systemImage: String
+    var small = false
+    var tint: Color? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(title, systemImage: systemImage)
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Text(value)
+                .font((small ? Font.body : Font.title3).weight(.semibold).monospacedDigit())
+                .foregroundStyle(tint ?? .primary)
+                .contentTransition(.numericText())
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct LiveProviderRow: View {
+    var provider: InfiniDyskLiveProvider
+
+    private var stateText: (String, Color)? {
+        if provider.pausedFor != nil { return ("pausiert", .orange) }
+        switch provider.state {
+        case .connected?: return ("verbunden", .green)
+        case .waiting?: return ("bereit", .secondary)
+        case .paused?: return ("pausiert", .orange)
+        case .failing?: return ("Fehler", .red)
+        case .loginRejected?: return ("Login abgelehnt", .red)
+        case nil: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(provider.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                if let s = stateText { CountBadge(text: s.0, tint: s.1) }
+                Spacer(minLength: 4)
+                Text(OverviewFormat.rate(provider.bps))
+                    .font(.subheadline.monospacedDigit())
+                    .contentTransition(.numericText())
+            }
+            if provider.maxConnections > 0 {
+                ProgressView(value: Double(min(provider.active, provider.maxConnections)),
+                             total: Double(provider.maxConnections))
+                    .tint(provider.active >= provider.maxConnections ? .orange : .teal)
+            }
+            HStack(spacing: 10) {
+                Text("Verbindungen \(provider.active)/\(provider.maxConnections)"
+                     + (provider.open > provider.active ? " · \(provider.open) offen" : "")
+                     + (provider.connecting > 0 ? " · \(provider.connecting) bauen auf" : ""))
+                Spacer(minLength: 4)
+                Text("Fehler/min \(provider.failuresMinute)")
+                    .foregroundStyle(provider.failuresMinute > 0 ? Color.red : Color.secondary)
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            if let err = provider.stateError {
+                Text(err).font(.caption2).foregroundStyle(.red).lineLimit(2)
+            } else if let paused = provider.pausedFor {
+                Text("Pause noch \(Int(paused.rounded())) s nach zu vielen Fehlern")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct LiveReadRow: View {
+    var read: InfiniDyskLiveRead
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(read.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(OverviewFormat.rate(read.bps))
+                    .font(.caption.monospacedDigit())
+                    .contentTransition(.numericText())
+            }
+            if let p = read.progress { ProgressView(value: p) }
+            HStack(spacing: 6) {
+                Text([read.client.isEmpty ? nil : read.client,
+                      read.delivery.isEmpty ? nil : read.delivery.uppercased(),
+                      read.sources.isEmpty ? nil : read.sources.joined(separator: ", ")]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let w = read.waiting, w >= 1 {
+                    Label("wartet \(Int(w)) s", systemImage: "hourglass").foregroundStyle(.orange)
+                } else if read.stalls > 0 {
+                    Text("\(read.stalls)× gestockt")
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

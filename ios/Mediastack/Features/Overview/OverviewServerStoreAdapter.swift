@@ -34,7 +34,8 @@ extension OverviewServerSnapshot {
         }
         if let app = store.app(named: "InfiniDysk") {
             let ep = store.endpoint(for: app)
-            infiniDysk = OverviewEndpoint(kind: .infinidysk, name: app.name, baseURL: ep.baseURL, apiKey: ep.apiKey)
+            infiniDysk = OverviewEndpoint(kind: .infinidysk, name: app.name, baseURL: ep.baseURL, apiKey: ep.apiKey,
+                                          adminKey: store.adminKey(for: app), ndVersion: app.ndVer)
         }
     }
 }
