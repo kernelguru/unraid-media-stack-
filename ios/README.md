@@ -58,3 +58,7 @@ Agent-Aktionen gehen über `serverStore.agent` (ein `actor AgentClient`, pro Ser
 let tail = try await serverStore.agent?.tailLog(maxLines: 8)   // letzte Zeilen + Job-Zustand
 // AgentError.notLoggedIn -> Login im Admin-Tab nötig
 ```
+
+## App-Icon
+
+Das Icon ist das Logo von [infinidysk](https://github.com/infinidysk/infinidysk) (MIT, Hinweis in `AppIcon-LICENSE.txt`). Quelle: `AppIcon.svg`, gerendert als `Mediastack/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` (1024×1024, ohne Transparenz, iOS rundet die Ecken selbst).
