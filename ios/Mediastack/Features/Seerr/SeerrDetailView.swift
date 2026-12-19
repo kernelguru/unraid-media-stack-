@@ -6,12 +6,18 @@ struct SeerrDetailView: View {
     let client: SeerrClient
     var onRequested: () -> Void = {}
 
+    @Environment(ServerStore.self) private var serverStore
+
     @State private var movie: SeerrMovieDetails?
     @State private var tv: SeerrTvDetails?
     @State private var selectedSeasons: Set<Int> = []
     @State private var isRequesting = false
     @State private var requested = false
     @State private var error: String?
+    @State private var options: SeerrRequestOptions?
+    @State private var manualSearch: ArrManualSearch?
+    @State private var isPreparingManual = false
+    @State private var grabbedManually = false
 
     var body: some View {
         ScrollView {
@@ -24,7 +30,11 @@ struct SeerrDetailView: View {
                 if let tv, status.canRequest, !requested {
                     seasonPicker(tv)
                 }
+                if let options, !options.profiles.isEmpty, showsRequestActions {
+                    profilePicker(options)
+                }
                 requestButton
+                manualSearchButton
                 if let error {
                     Text(error)
                         .font(.footnote)
@@ -37,9 +47,17 @@ struct SeerrDetailView: View {
         .navigationTitle(item.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetails() }
+        .task { await loadOptions() }
+        .sheet(item: $manualSearch) { search in
+            ArrReleaseSheet(search: search) { _ in
+                grabbedManually = true
+                onRequested()
+            }
+        }
     }
 
     private var status: SeerrMediaStatus {
+        if grabbedManually { return .processing }
         if requested { return .pending }
         return movie?.mediaInfo?.status ?? tv?.mediaInfo?.status ?? item.status
     }
@@ -106,6 +124,72 @@ struct SeerrDetailView: View {
         }
     }
 
+    /// Profil und manuelle Suche gibt es, solange noch angefragt werden kann
+    /// oder Radarr/Sonarr für eine manuelle Suche erreichbar ist.
+    private var showsRequestActions: Bool {
+        (status.canRequest && !requested) || arrKind != nil
+    }
+
+    private var arrKind: ArrKind? {
+        let kind: ArrKind
+        switch item.mediaType {
+        case .movie: kind = .radarr
+        case .tv: kind = .sonarr
+        case .person: return nil
+        }
+        return serverStore.app(named: kind.displayName) == nil ? nil : kind
+    }
+
+    private func profilePicker(_ options: SeerrRequestOptions) -> some View {
+        HStack {
+            Label("Qualitätsprofil", systemImage: "slider.horizontal.3")
+                .font(.subheadline)
+            Spacer()
+            Picker("Qualitätsprofil", selection: profileBinding) {
+                ForEach(options.profiles) { profile in
+                    Text(profile.name).tag(Optional(profile.id))
+                }
+            }
+            .pickerStyle(.menu)
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var profileBinding: Binding<Int?> {
+        Binding(get: { options?.profileId }, set: { options?.profileId = $0 })
+    }
+
+    @ViewBuilder
+    private var manualSearchButton: some View {
+        if let kind = arrKind, item.mediaType != .person, !grabbedManually {
+            Button {
+                Task { await startManualSearch(kind) }
+            } label: {
+                HStack {
+                    if isPreparingManual { ProgressView() }
+                    Label("Manuell suchen und auswählen", systemImage: "list.bullet.rectangle")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(isPreparingManual || (item.mediaType == .tv && tv == nil))
+            Text(manualHint(kind))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if grabbedManually {
+            Label("Manuell gewählter Download läuft", systemImage: "arrow.down.circle.fill")
+                .font(.headline)
+                .foregroundStyle(.indigo)
+        }
+    }
+
+    private func manualHint(_ kind: ArrKind) -> String {
+        "Legt den Titel ohne automatische Suche in \(kind.displayName) an und zeigt alle Treffer. "
+            + "Dein ausgewählter Treffer ersetzt laufende automatische Downloads."
+    }
+
     private func binding(for season: Int) -> Binding<Bool> {
         Binding(
             get: { selectedSeasons.contains(season) },
@@ -146,6 +230,41 @@ struct SeerrDetailView: View {
         }
     }
 
+    private func loadOptions() async {
+        guard item.mediaType != .person else { return }
+        // Ohne Profilliste wird mit den Seerr-Standards angefragt.
+        options = try? await client.requestOptions(for: item.mediaType)
+    }
+
+    private func startManualSearch(_ kind: ArrKind) async {
+        isPreparingManual = true
+        defer { isPreparingManual = false }
+        do {
+            let arr = try ArrClient(store: serverStore, kind: kind)
+            switch item.mediaType {
+            case .movie:
+                let movie = try await arr.ensureMovie(tmdbId: item.id, profileId: options?.profileId,
+                                                      rootFolder: options?.rootFolder)
+                manualSearch = .movie(arr, title: item.displayTitle, movieId: movie.id)
+            case .tv:
+                guard let tvdbId = tv?.externalIds?.tvdbId else {
+                    throw ArrError.notFound("Für diese Serie fehlt die TVDB-ID, Sonarr kann sie nicht zuordnen.")
+                }
+                let all = tv?.requestableSeasons.map(\.seasonNumber) ?? []
+                let seasons = selectedSeasons.isEmpty ? all : selectedSeasons.sorted()
+                let series = try await arr.ensureSeries(tvdbId: tvdbId, profileId: options?.profileId,
+                                                        rootFolder: options?.rootFolder, seasons: seasons)
+                manualSearch = .seasons(arr, title: series.title, seriesId: series.id,
+                                        seasons: seasons.isEmpty ? [1] : seasons)
+            case .person:
+                return
+            }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func loadDetails() async {
         do {
             switch item.mediaType {
@@ -172,11 +291,12 @@ struct SeerrDetailView: View {
         do {
             switch item.mediaType {
             case .movie:
-                try await client.requestMovie(tmdbId: item.id)
+                try await client.requestMovie(tmdbId: item.id, options: options)
             case .tv:
                 try await client.requestTv(tmdbId: item.id,
                                            tvdbId: tv?.externalIds?.tvdbId,
-                                           seasons: .list(selectedSeasons.sorted()))
+                                           seasons: .list(selectedSeasons.sorted()),
+                                           options: options)
             case .person:
                 return
             }

@@ -1,6 +1,6 @@
 # Mediastack iOS-App
 
-SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.4.0 (Build 5), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
+SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.5.0 (Build 7), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
 
 **IPA-Source (AltStore, SideStore, Feather, ESign …):** Jeder Build auf main legt ein Release `ios-v<Version>-<Build>` mit der IPA und einer `source.json` an. In der Sideload-App einmal diese Source eintragen, neue Versionen erscheinen dann als Update:
 
@@ -27,6 +27,8 @@ Mindestversion: iOS 18. Unter iOS 26 nutzen die Karten Liquid Glass.
 - **InfiniDysk live (nur 2.x):** Lesedurchsatz, Download von den Providern, aktive Lesevorgänge (Datei, Client, Rate, Fortschritt), je Provider Rate, Verbindungen aktiv/max, Abruffehler pro Minute und Zustand (verbunden, pausiert, Login abgelehnt). Quelle ist `GET /api/v1/live` der InfiniDysk-Admin-API mit `X-Api-Key`; den Key setzt mediastack ab 4.10.0 (`ND_ADMIN_KEY`) und liefert ihn in `apps.json` als `admin_key` mit.
 - **Design (aus InfiniStream):** Farbverlauf-Hintergrund, Glas-Karten mit getönten Symbolen, Kennzahl-Kacheln und Sparklines. Bausteine in `Design/DesignSystem.swift` (`GlassCard`, `CardHeader`, `StatTile`, `StatusPill`, `appBackground()` …).
 - **Streaming (aus InfiniStream):** InfiniDysk 1.x und 2.x im Detail (System, Live, Wiedergaben, Provider, Warteschlange, Gesundheit, Cache, Import-Verlauf, Arr), rclone (Transfers, VFS-Cache, Remotes, System) und Statistik (Server-Auswertung und lokaler Live-Verlauf bis ca. 24 Std). Adressen und Schlüssel kommen automatisch aus `apps.json` (InfiniDysk: `key` bzw. `admin_key`, rclone aus „rclone RC“, nur mit `RCLONE_RC=true`); im Zahnrad lassen sie sich auch von Hand setzen.
+- **Anfragen (Seerr):** Trending und Suche, Anfrage mit wählbarem **Qualitätsprofil** (Profile des Standard-Radarr/Sonarr aus Seerr, `GET /service/radarr|sonarr`). **Manuell suchen und auswählen** legt den Titel ohne automatische Suche direkt in Radarr bzw. Sonarr an, zeigt alle Treffer der Indexer in einem Fenster (Qualität, Größe, Indexer, Alter, Ablehnungsgründe) und lädt genau den gewählten; laufende Downloads desselben Titels bzw. derselben Staffel werden dabei ersetzt.
+- **Bibliothek:** Filme (Radarr) und Serien (Sonarr) durchsuchen und filtern (fehlend, vorhanden, nicht überwacht). Pro Titel: überwachen an/aus, Qualitätsprofil, automatische oder manuelle Suche (bei Serien je Staffel), aktualisieren und Ordner scannen, entfernen (wahlweise mit Dateien). Oben rechts der **Bibliotheks-Scan** von Emby bzw. Jellyfin: alle oder einzelne Bibliotheken, mit Fortschritt.
 - **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container einzeln neu starten oder aktualisieren (Image laden, ab mediastack 4.9.0). Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. **InfiniDysk-Version** (ab mediastack 4.13.0, nur 2.x): latest, nightly oder ein Release wählen; der Server testet die Version und rollt bei Problemen zurück, der Verlauf zeigt, was stabil lief. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
 - **Server trennen** (Menü oben rechts) löscht Adresse und alle Keys.
 
@@ -50,7 +52,9 @@ Mediastack/
   Features/
     Streaming/               InfiniDysk/rclone/Statistik aus InfiniStream (MonitorStore, Clients, Ansichten)
     Overview/                Übersicht mit Kacheln
-    Seerr/                   Anfragen
+    Seerr/                   Anfragen (Qualitätsprofil, Start der manuellen Suche)
+    Arr/                     ArrClient für Radarr/Sonarr (/api/v3), Modelle, Fenster der manuellen Suche
+    Library/                 Tab Bibliothek (Filme, Serien, Bearbeiten) und Emby/Jellyfin-Scan
     Setup/                   Einrichtung
     Status/                  Status-Liste
     Admin/                   AgentClient (mediastack-agent), Admin-Tab, Live-Protokoll
