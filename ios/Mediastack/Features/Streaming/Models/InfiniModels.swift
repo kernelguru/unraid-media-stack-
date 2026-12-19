@@ -96,7 +96,7 @@ struct InfiniLive {
         return InfiniResources(raw: r)
     }
     var resourcesUnavailable: String? { raw["resources_unavailable"].text }
-    var activeConnections: Int { providers.reduce(0) { $0 + $1.active } }
+    var activeConnections: Int { providers.reduce(0) { $0 + $1.workingConnections } }
     var maxConnections: Int { providers.reduce(0) { $0 + $1.maxConnections } }
 }
 
@@ -133,8 +133,21 @@ struct InfiniLiveProvider: Identifiable {
     var key: String { raw["key"].text ?? name }
     var name: String { raw["name"].text ?? "Provider" }
     var bps: Double { raw["bps"].double ?? 0 }
+    /// `active` from the server: connections whose request counter was non-zero at the
+    /// sampling instant. Fast replies often finish between samples, so on its own it
+    /// can read 0 while the provider is downloading.
     var active: Int { raw["active"].int ?? 0 }
     var busy: Int { raw["busy"].int ?? 0 }
+    /// Connections the server lists with work on them (phase reply/transfer/…).
+    var listedConnections: Int { raw["connections"].list.count }
+    /// Best estimate of connections in use: the largest of the server's counters,
+    /// requests in flight (at most one per open connection) only as a last resort.
+    var workingConnections: Int {
+        let direct = max(active, listedConnections)
+        return direct > 0 ? direct : min(busy, live)
+    }
+    /// Data or requests arrived from this provider since the previous sample.
+    var isFetching: Bool { bps > 0 || requests > 0 }
     var live: Int { raw["live"].int ?? 0 }
     var connecting: Int { raw["connecting"].int ?? 0 }
     var maxConnections: Int { raw["max_connections"].int ?? 0 }

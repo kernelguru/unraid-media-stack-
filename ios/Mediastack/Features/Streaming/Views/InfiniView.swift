@@ -378,8 +378,9 @@ struct ProviderRow: View {
             }
             if provider.maxConnections > 0 {
                 LabeledMeter(title: "Verbindungen",
-                             detail: "\(provider.active) aktiv · \(provider.live)/\(provider.maxConnections) offen",
-                             fraction: Double(provider.active) / Double(provider.maxConnections), tint: Theme.fetch)
+                             detail: "\(provider.workingConnections) aktiv · \(provider.live)/\(provider.maxConnections) offen"
+                                + (provider.workingConnections == 0 && provider.isFetching ? " · lädt" : ""),
+                             fraction: Double(provider.workingConnections) / Double(provider.maxConnections), tint: Theme.fetch)
             }
             if let usage, let cap = usage.cap, let fill = usage.fill {
                 LabeledMeter(title: "Kontingent",

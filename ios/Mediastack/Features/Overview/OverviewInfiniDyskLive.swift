@@ -119,7 +119,7 @@ struct InfiniDyskLiveClient: Sendable {
                     return InfiniDyskLiveProvider(
                         id: p.key, name: p.name ?? p.key, priority: p.priority ?? 0,
                         bps: p.bps ?? 0,
-                        active: p.active ?? 0, open: p.live ?? 0,
+                        active: p.workingConnections, open: p.live ?? 0,
                         maxConnections: p.max_connections ?? 0, connecting: p.connecting ?? 0,
                         requests: p.requests ?? 0, failures: p.failures ?? 0,
                         pausedFor: p.open_for_ms.map { Double($0) / 1000 },
@@ -188,6 +188,20 @@ struct InfiniDyskLiveClient: Sendable {
         var requests: UInt64?
         var failures: UInt64?
         var connecting: Int?
+        /// Verbindungen mit Arbeit (Phase reply/transfer/…); nur die Anzahl zählt.
+        var connections: [RawConnection]?
+
+        /// `active` ist der Stand genau im Moment der Stichprobe. Schnelle Antworten
+        /// sind dann oft schon fertig, und der Wert steht auf 0, obwohl geladen wird.
+        /// Deshalb das Größte aus `active` und der Verbindungsliste, sonst die
+        /// laufenden Anfragen (höchstens eine je offener Verbindung).
+        var workingConnections: Int {
+            let direct = max(active ?? 0, connections?.count ?? 0)
+            return direct > 0 ? direct : min(busy ?? 0, live ?? 0)
+        }
+    }
+    private struct RawConnection: Decodable {
+        var id: UInt32?
     }
     private struct RawRead: Decodable {
         var id: UInt64

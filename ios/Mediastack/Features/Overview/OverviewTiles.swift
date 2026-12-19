@@ -442,7 +442,8 @@ private struct LiveProviderRow: View {
             HStack(spacing: 10) {
                 Text("Verbindungen \(provider.active)/\(provider.maxConnections)"
                      + (provider.open > provider.active ? " · \(provider.open) offen" : "")
-                     + (provider.connecting > 0 ? " · \(provider.connecting) bauen auf" : ""))
+                     + (provider.connecting > 0 ? " · \(provider.connecting) bauen auf" : "")
+                     + (provider.active == 0 && provider.bps > 0 ? " · lädt" : ""))
                 Spacer(minLength: 4)
                 Text("Fehler/min \(provider.failuresMinute)")
                     .foregroundStyle(provider.failuresMinute > 0 ? Color.red : Color.secondary)
