@@ -29,7 +29,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.10.0"
+SCRIPT_VERSION="4.10.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -816,7 +816,7 @@ def remote_version():
                              "X-GitHub-Api-Version": "2022-11-28"})
             else:
                 req = CONF["repo_raw"] + "/mediastack.sh"
-            txt = urllib.request.urlopen(req, timeout=10).read(4096).decode()
+            txt = urllib.request.urlopen(req, timeout=10).read(8192).decode(errors="ignore")   # Schnitt kann mitten in einem Umlaut liegen
             m = re.search(r'^SCRIPT_VERSION="([^"]+)"', txt, re.M)
             remote["v"] = m.group(1) if m else None
         except Exception:
