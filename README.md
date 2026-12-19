@@ -261,7 +261,11 @@ Radarr/Sonarr und AIOStreams nutzen weiter denselben Port, der API-Key bleibt. A
 - **Klappt er nicht:** Die Konfiguration von vor dem Update kommt zurück (der Stand der kaputten Version bleibt in `appdata/infinidysk-2.failed`), die letzte stabile Version startet wieder, und Gotify meldet den Grund. Das kaputte Image wird gemerkt und erst wieder probiert, wenn `latest` ein anderes Image liefert.
 - Beim ersten Lauf gilt die bisher laufende Version als stabil. Fehlt der Tag (z. B. nach `docker image prune -a`), lädt das Script die stabile Version per Digest neu, notfalls `v2.1.0`.
 
-**Nightly (ab Script 4.12.0):** `INFINIDYSK_CHANNEL="nightly"` (mediastack.conf oder Dashboard → Einstellungen → rclone & InfiniDysk) nimmt `infinidysk-next:nightly` statt `latest`. Es gilt dieselbe Start-Prüfung mit Rollback. Zurück auf `latest` klappt nur, wenn `latest` die Datenbank von nightly lesen kann, sonst bleibt per Rollback nightly, bis ein neueres `latest` kommt.
+**Versionsauswahl (ab Script 4.13.0):** Im Dashboard unter *System → InfiniDysk-Version* und in der App unter *Admin → InfiniDysk-Version* stehen `latest`, `nightly` und die Releases von ghcr.io zur Wahl (CLI: `bash mediastack.sh infinidysk-version latest|nightly|vX.Y.Z`). Die gewählte Version wird geladen, gestartet und geprüft, mit derselben Sicherung und demselben Rollback wie oben. Jeder Versuch landet im Verlauf (`appdata/mediastack/infinidysk2.history`), die Liste zeigt je Version „stabil“ oder „startete nicht“. Eine bewusst gewählte Version wird auch dann probiert, wenn sie früher nicht startete.
+- Die Wahl gilt dauerhaft. `latest`/`nightly` folgen neuen Builds, ein Release-Tag bleibt fest.
+- **Full-Update** aktualisiert InfiniDysk mit (`INFINIDYSK_AUTO_UPDATE=true`, Einstellungen → rclone & InfiniDysk). Aus = InfiniDysk ändert sich nur über die Versionsauswahl.
+- Zurück auf eine ältere Version (oder von nightly auf latest) klappt nur, wenn sie die Datenbank lesen kann. Sonst greift der Rollback und die bisherige Version läuft weiter.
+- `INFINIDYSK_CHANNEL` in der mediastack.conf ist nur der Startwert, die Auswahl hat Vorrang. Ein fest gesetztes `IMG_INFINIDYSK2` sperrt die Auswahl.
 
 **Architektur:** Die Images sind Multi-Arch (amd64 und arm64). Das Script nimmt fest die Architektur des Docker-Hosts (`--platform linux/amd64` auf Unraid/x86, `linux/arm64` auf ARM) und startet ein Image nur, wenn es genau diese Architektur hat. Überschreiben mit `ND2_PLATFORM` in der mediastack.conf.
 

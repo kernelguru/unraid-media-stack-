@@ -20,6 +20,7 @@
 #    bash mediastack.sh mediaserver jellyfin|emby -> Mediaserver wechseln
 #    bash mediastack.sh infinidysk-upgrade [--yes]  -> InfiniDysk 1.x → 2.x (Config wird übernommen)
 #    bash mediastack.sh infinidysk-rollback [--yes] -> zurück zu InfiniDysk 1.x
+#    bash mediastack.sh infinidysk-version TAG [--yes] -> InfiniDysk 2.x: latest|nightly|vX.Y.Z testen, mit Rollback
 #    bash mediastack.sh watchdog pause|resume -> Mount-Überwachung pausieren
 #    bash mediastack.sh dashboard-status -> Status fürs Dashboard schreiben (läuft minütlich)
 #    bash mediastack.sh remove          -> Container entfernen (Daten bleiben!)
@@ -29,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.12.0"
+SCRIPT_VERSION="4.13.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -143,8 +144,9 @@ RCLONE_PLG_CONF="/boot/config/plugins/rclone/.rclone.conf"
 
 # Images
 IMG_INFINIDYSK="ghcr.io/infinidysk/infinidysk:latest"   # ggf. anpassen!
-INFINIDYSK_CHANNEL="latest"             # InfiniDysk 2.x: latest (Releases) oder nightly (täglicher Build, kann wackeln)
-IMG_INFINIDYSK2=""                      # leer = ghcr.io/infinidysk/infinidysk-next:<INFINIDYSK_CHANNEL>; startet ein neues Image nicht, Rollback auf das letzte stabile
+INFINIDYSK_CHANNEL="latest"             # InfiniDysk 2.x: Startwert latest|nightly|vX.Y.Z – die Auswahl im Dashboard/in der App hat Vorrang
+INFINIDYSK_AUTO_UPDATE=true             # Full-Update lädt auch InfiniDysk 2.x neu (false = nur über die Versionsauswahl)
+IMG_INFINIDYSK2=""                      # leer = ghcr.io/infinidysk/infinidysk-next:<gewählte Version>; startet ein neues Image nicht, Rollback auf das letzte stabile
 IMG_RCLONE="rclone/rclone:latest"
 IMG_PROWLARR="lscr.io/linuxserver/prowlarr:latest"
 IMG_RADARR="lscr.io/linuxserver/radarr:latest"
@@ -290,7 +292,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_CHANNEL NZBHYDRA_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -317,8 +319,13 @@ if [[ -f $SETTINGS_FILE ]]; then
   done < "$SETTINGS_FILE"
 fi
 (( ${#TRASH_PROFILES[@]} )) || TRASH_PROFILES=(german-hd-bluray-web german-uhd-bluray-web)
-case ${INFINIDYSK_CHANNEL:-latest} in latest|nightly) ;; *) INFINIDYSK_CHANNEL=latest ;; esac
-[[ -n $IMG_INFINIDYSK2 ]] || IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:$INFINIDYSK_CHANNEL"
+# InfiniDysk 2.x: IMG_INFINIDYSK2 aus der mediastack.conf > Auswahl im Dashboard/in der App > INFINIDYSK_CHANNEL
+ND2_TAG_RE='^(latest|nightly|v[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.]+)?)$'
+ND2_IMG_FIXED=${IMG_INFINIDYSK2:+1}
+ND2_TARGET=$(cat "$STATE_DIR/infinidysk2.target" 2>/dev/null || true)
+[[ $ND2_TARGET =~ $ND2_TAG_RE ]] || ND2_TARGET=${INFINIDYSK_CHANNEL:-latest}
+[[ $ND2_TARGET =~ $ND2_TAG_RE ]] || ND2_TARGET=latest
+[[ -n $IMG_INFINIDYSK2 ]] || IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:$ND2_TARGET"
 [[ -z $PROXY_NETWORK && $PLATFORM == unraid ]] && PROXY_NETWORK=br0
 RC_USER=${RC_USER:-rclone}; RC_PASS_CONF=${RC_PASS:-}
 # Mediaserver: mediastack.conf > gespeicherte Wahl > (Erstinstallation: Frage)
@@ -733,7 +740,8 @@ ACTIONS = {"self-update": ["self-update"], "update": ["update"], "full-update": 
 IMG_TTL = 6 * 3600
 images = {"t": 0, "items": [], "busy": False}
 TTL = 8 * 3600
-API_VERSION = 3                      # 2: Sitzungen überstehen Neustarts, /api/info mit containers; 3: run update-ct
+API_VERSION = 4                      # 2: Sitzungen überstehen Neustarts, /api/info mit containers; 3: run update-ct
+                                     # 4: GET /api/infinidysk (Versionsauswahl), run infinidysk-version
 sessions, lock, fails = {}, threading.Lock(), {"n": 0}
 SESS_FILE = f"{STATE}/sessions.json"
 # Sitzungen gelten nur für diese Zugangsdaten (Passwortwechsel meldet alle ab)
@@ -1145,6 +1153,98 @@ def proxy_status():
     return res
 
 
+# ---- InfiniDysk 2.x: Versionsauswahl ------------------------------------------------
+ND_TAG_RE = re.compile(r"^(latest|nightly|v\d+(\.\d+){0,2}(-[0-9A-Za-z.]+)?)$")
+ND_SEMVER = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?$")
+ND_TTL = 3600
+nd_reg = {"t": 0, "repo": None, "tags": [], "digests": {}, "error": None}
+ND_ACCEPT = ", ".join(["application/vnd.oci.image.index.v1+json",
+                       "application/vnd.docker.distribution.manifest.list.v2+json",
+                       "application/vnd.oci.image.manifest.v1+json",
+                       "application/vnd.docker.distribution.manifest.v2+json"])
+
+
+def nd_state():
+    try:
+        return json.load(open(f"{STATE}/infinidysk.json"))
+    except (OSError, ValueError):
+        return {}
+
+
+def semver_key(tag):
+    m = ND_SEMVER.match(tag)
+    pre = m[4]
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if pre else 1,
+            tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in (pre or "").split(".")))
+
+
+def nd_registry(repo):
+    """Tags (latest, nightly, Releases) und ihre Digests von ghcr.io, 1 Std. zwischengespeichert."""
+    if nd_reg["repo"] == repo and time.time() - nd_reg["t"] < ND_TTL:
+        return nd_reg
+    host, _, name = repo.partition("/")
+    nd_reg.update(t=time.time(), repo=repo, error=None)
+    if host != "ghcr.io":
+        nd_reg.update(tags=[], digests={}, error="Versionsliste gibt es nur für Images auf ghcr.io")
+        return nd_reg
+    try:
+        tok = json.load(urllib.request.urlopen(
+            f"https://ghcr.io/token?scope=repository:{name}:pull", timeout=10))["token"]
+        h = {"Authorization": "Bearer " + tok}
+        tags = json.load(urllib.request.urlopen(urllib.request.Request(
+            f"https://ghcr.io/v2/{name}/tags/list?n=1000", headers=h), timeout=15)).get("tags") or []
+        sem = sorted((t for t in tags if ND_SEMVER.match(t)), key=semver_key, reverse=True)
+        rel = [t for t in sem if not ND_SEMVER.match(t)[4]][:12]
+        newest = semver_key(rel[0]) if rel else None
+        pre = [t for t in sem if ND_SEMVER.match(t)[4] and (newest is None or semver_key(t) > newest)][:3]
+        chans = [t for t in ("latest", "nightly") if t in tags]
+        sel = chans + sorted(pre + rel, key=semver_key, reverse=True)
+        dig = {}
+        for t in sel:
+            try:
+                r = urllib.request.urlopen(urllib.request.Request(
+                    f"https://ghcr.io/v2/{name}/manifests/{t}", method="HEAD",
+                    headers={**h, "Accept": ND_ACCEPT}), timeout=10)
+                dig[t] = r.headers.get("Docker-Content-Digest")
+            except Exception:
+                dig[t] = None
+        nd_reg.update(tags=sel, digests=dig)
+    except Exception as e:
+        nd_reg["error"] = f"ghcr.io nicht erreichbar: {e}"[:200]
+    return nd_reg
+
+
+def nd_versions(refresh=False):
+    st = nd_state()
+    repo = st.get("repo") or "ghcr.io/infinidysk/infinidysk-next"
+    if refresh:
+        nd_reg["t"] = 0
+    reg = nd_registry(repo)
+    hist = st.get("history") or []
+    by_digest = {}
+    for h in reversed(hist):                    # älteste zuerst -> der letzte Eintrag gewinnt
+        if h.get("digest"):
+            by_digest[h["digest"]] = h
+    cur = (st.get("running") or {}).get("digest")
+    stable = (st.get("stable") or {}).get("digest")
+    options = []
+    for t in reg["tags"]:
+        d = reg["digests"].get(t)
+        same = [x for x in reg["tags"] if x != t and ND_SEMVER.match(x) and d and reg["digests"].get(x) == d]
+        h = by_digest.get(d) if d else None
+        m = ND_SEMVER.match(t)
+        options.append({"tag": t, "kind": "channel" if not m else ("pre" if m[4] else "release"),
+                         "digest": d, "resolves": same[0] if same else None,
+                         "status": None if not h else ("ok" if h.get("ok") else "bad"),
+                         "tested": h.get("at") if h else None, "why": h.get("why") if h else None,
+                         "running": bool(d and d == cur), "stable": bool(d and d == stable)})
+    return {"nd_ver": st.get("nd_ver", CONF.get("nd_ver", 1)), "target": st.get("target"),
+            "image_fixed": st.get("image_fixed", False), "auto_update": st.get("auto_update", True),
+            "platform": st.get("platform"), "running": st.get("running"), "stable": st.get("stable"),
+            "history": hist[:15], "options": options, "checked": reg["t"] or None, "error": reg["error"],
+            "job": job_state()}
+
+
 def check_images():
     """Vergleicht je Container den lokalen Image-Digest mit der Registry (über den Docker-Daemon)."""
     items = []
@@ -1210,7 +1310,12 @@ def start_job(action, target=None):
     """target: Container für update-ct (vorher gegen CONF["containers"] geprüft)."""
     if job_state()["running"]:
         return 409, {"error": "Es läuft bereits eine Aktion."}
-    argv = ["update-ct", target] if action == "update-ct" else ACTIONS[action]
+    if action == "update-ct":
+        argv = ["update-ct", target]
+    elif action == "infinidysk-version":
+        argv = ["infinidysk-version", target, "--yes"]
+    else:
+        argv = ACTIONS[action]
     args = " ".join(shlex.quote(a) for a in argv)
     hs = CONF["state"]; log, rcf = f"{hs}/job.log", f"{hs}/job.rc"
     for f in ("job.log", "job.rc"):
@@ -1320,6 +1425,10 @@ class H(BaseHTTPRequestHandler):
             if not self.authed():
                 return self.send(401, {"error": "Anmeldung erforderlich"})
             return self.send(200, settings_get())
+        if p == "/api/infinidysk":
+            if not self.authed():
+                return self.send(401, {"error": "Anmeldung erforderlich"})
+            return self.send(200, nd_versions("refresh=1" in self.path))
         if p == "/api/log":
             if not self.authed():
                 return self.send(401, {"error": "Anmeldung erforderlich"})
@@ -1396,6 +1505,18 @@ class H(BaseHTTPRequestHandler):
                 r = start_job(a, c)
                 if r[0] == 200:
                     images["t"] = 0      # nach dem Lauf neu prüfen
+                return self.send(*r)
+            if a == "infinidysk-version":
+                v = str(b.get("version", ""))
+                if not ND_TAG_RE.match(v):
+                    return self.send(400, {"error": "ungültige Version"})
+                if nd_state().get("image_fixed"):
+                    return self.send(409, {"error": "IMG_INFINIDYSK2 ist in der mediastack.conf fest gesetzt"})
+                if CONF.get("nd_ver", 1) != 2:
+                    return self.send(409, {"error": "Die Versionsauswahl gibt es nur für InfiniDysk 2.x"})
+                r = start_job(a, v)
+                if r[0] == 200:
+                    images["t"] = 0
                 return self.send(*r)
             if a not in ACTIONS:
                 return self.send(400, {"error": "unbekannte Aktion"})
@@ -1641,17 +1762,12 @@ PYAGENT
   "effect": "InfiniDysk wird neu angelegt"
  },
  {
-  "key": "INFINIDYSK_CHANNEL",
+  "key": "INFINIDYSK_AUTO_UPDATE",
   "group": "rclone & InfiniDysk",
-  "label": "InfiniDysk 2.x: Version",
-  "type": "select",
-  "options": [
-   "latest",
-   "nightly"
-  ],
-  "help": "nightly = täglicher Build. Startet er nicht, läuft automatisch wieder die letzte stabile Version",
-  "warn": "Zurück von nightly auf latest klappt nur, wenn latest die Datenbank von nightly lesen kann – sonst bleibt per Rollback nightly.",
-  "effect": "InfiniDysk 2.x wird neu angelegt"
+  "label": "InfiniDysk 2.x bei Full-Update aktualisieren",
+  "type": "bool",
+  "help": "Full-Update lädt die gewählte Version (z. B. latest, nightly) neu und testet sie, mit Rollback. Aus = nur über System → InfiniDysk-Version",
+  "effect": "beim nächsten Full-Update"
  },
  {
   "key": "NZBHYDRA_ENABLED",
@@ -2625,6 +2741,10 @@ write_dashboard() {
   button:disabled { opacity:.5; cursor:default; }
   h2.sys { font-size:15px; color:var(--muted); font-weight:600; margin:22px 0 10px; }
   .card .info { color:var(--muted); font-size:13px; }
+  #ndcard .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  #ndcard select { flex:1; min-width:180px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font-size:14px; }
+  #ndcard ul { margin:0; padding-left:18px; font-size:13px; color:var(--muted); }
+  #ndcard li.bad { color:var(--bad); }
   .card ul { margin:0; padding-left:18px; font-size:13px; }
   .card li.error { color:var(--bad); } .card li.warning { color:var(--accent); }
   .dot.warn { background:var(--accent); }
@@ -2715,7 +2835,7 @@ write_dashboard() {
       <button id="logout" hidden>Abmelden</button>
     </div>
     <h2 class="sys" id="systitle" hidden>System</h2>
-    <div class="grid" id="sysgrid"><div class="card" id="wdcard" hidden></div></div>
+    <div class="grid" id="sysgrid"><div class="card" id="ndcard" hidden></div><div class="card" id="wdcard" hidden></div></div>
   </section>
 
   <section class="tab" id="tab-log" hidden>
@@ -2829,7 +2949,7 @@ const strip = t => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
 const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor', 'update-ct': 'Container-Update',
                 'conf-migrate': 'Übernahme aus mediastack.conf', 'mediaserver-emby': 'Wechsel zu Emby',
                 'mediaserver-jellyfin': 'Wechsel zu Jellyfin', 'infinidysk-upgrade': 'Upgrade auf InfiniDysk 2.x',
-                'infinidysk-rollback': 'Zurück zu InfiniDysk 1.x' };
+                'infinidysk-rollback': 'Zurück zu InfiniDysk 1.x', 'infinidysk-version': 'InfiniDysk-Version' };
 
 function setToken(t) {
   token = t;
@@ -2901,7 +3021,7 @@ function ago(t) {
 const OPEN = new Set();          // aufgeklappte Details über Neuzeichnen hinweg merken
 function renderSystem(sys) {
   const g = $('sysgrid');
-  g.querySelectorAll('.card:not(#wdcard)').forEach(e => e.remove());
+  g.querySelectorAll('.card:not(#wdcard):not(#ndcard)').forEach(e => e.remove());
   const names = Object.keys(sys || {}).filter(c => SYS[c]);
   if (names.length) $('systitle').hidden = false;
   names.forEach(c => {
@@ -3023,6 +3143,7 @@ async function info() {
   else { v.className = 'vers'; v.textContent = `Script ${r.local || '?'}` + (r.remote ? ' · aktuell' : ' · GitHub nicht erreichbar'); }
   $('ndup').hidden = r.nd_ver === 2; $('ndrb').hidden = r.nd_ver !== 2;
   renderSystem(r.system);
+  renderNd(r);
   // Image-Updates
   const im = r.images || {}, upd = (im.items || []).filter(i => i.update);
   document.querySelectorAll('.imgupd').forEach(e => e.remove());
@@ -3043,6 +3164,78 @@ async function info() {
   else if (j.running) { busy(true); v.textContent += ` · ${NAMES[j.action] || j.action} läuft`; }
 }
 
+
+// ---- InfiniDysk 2.x: Versionsauswahl (GET /api/infinidysk, ab API 4) ---------------
+const ND_KIND = { channel: '', release: '', pre: ' (Vorabversion)' };
+let ndLast = null;
+function ndLabel(o) {
+  const st = o.status === 'ok' ? ' ✓ stabil' : o.status === 'bad' ? ' ✗ startete nicht' : '';
+  const name = o.tag === 'latest' ? `latest – neuestes Release${o.resolves ? ' (' + o.resolves + ')' : ''}`
+             : o.tag === 'nightly' ? 'nightly – täglicher Build' : o.tag + ND_KIND[o.kind];
+  return name + (o.running ? ' · läuft' : '') + st;
+}
+async function renderNd(info, refresh = false) {
+  const el = $('ndcard');
+  if (info.nd_ver !== 2 || (info.api || 0) < 4) { el.hidden = true; return; }
+  el.hidden = false; $('systitle').hidden = false;
+  if (!el.dataset.init) {
+    el.dataset.init = 1;
+    el.innerHTML = `<div class="top"><div><div class="name">InfiniDysk-Version</div>
+      <div class="desc">Version wählen: wird geladen, gestartet und geprüft – startet sie nicht, läuft wieder die letzte stabile</div></div>
+      <span class="dot"></span></div>
+      <div class="info nd-cur"></div>
+      <div class="row"><select class="nd-sel"></select><button class="nd-go" data-act="infinidysk-version">Installieren &amp; testen</button>
+      <button class="nd-ref" title="Liste von ghcr.io neu laden">↻</button></div>
+      <div class="info nd-note"></div><ul class="nd-hist"></ul>`;
+    el.querySelector('.nd-go').onclick = ndInstall;
+    el.querySelector('.nd-ref').onclick = () => renderNd(info, true);
+  }
+  if (!token) {
+    el.querySelector('.nd-cur').textContent = 'Anmelden, um die Versionen zu laden.';
+    el.querySelector('.nd-sel').innerHTML = ''; el.querySelector('.nd-go').textContent = 'Anmelden';
+    return;
+  }
+  let r;
+  try { r = await api('GET', '/infinidysk' + (refresh ? '?refresh=1' : '')); } catch { return; }
+  if (r.status !== 200) return;
+  ndLast = r; el.querySelector('.nd-go').textContent = 'Installieren & testen';
+  const run = r.running || {}, stb = r.stable || {};
+  el.querySelector('.dot').className = 'dot ' + (run.running ? 'ok' : 'bad');
+  el.querySelector('.nd-cur').textContent =
+    `Gewählt: ${r.target || '?'} · läuft: ${run.version || '?'}` + (stb.version ? ` · stabil: ${stb.version}` + (stb.since ? ` (seit ${stb.since})` : '') : '') +
+    (r.auto_update ? ' · Full-Update aktualisiert mit' : ' · nicht bei Full-Update');
+  const sel = el.querySelector('.nd-sel'), keep = sel.value || r.target;
+  sel.innerHTML = '';
+  (r.options || []).forEach(o => { const op = document.createElement('option'); op.value = o.tag; op.textContent = ndLabel(o); sel.appendChild(op); });
+  if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+  sel.disabled = !!r.image_fixed;
+  el.querySelector('.nd-go').disabled = !!r.image_fixed || (r.job || {}).running;
+  el.querySelector('.nd-note').textContent = r.image_fixed ? 'IMG_INFINIDYSK2 ist in der mediastack.conf fest gesetzt – Auswahl gesperrt.'
+    : r.error ? r.error : (r.checked ? 'Liste von ghcr.io, ' + ago(r.checked) : '');
+  const ul = el.querySelector('.nd-hist'); ul.innerHTML = '';
+  (r.history || []).slice(0, 5).forEach(h => {
+    const li = document.createElement('li'); li.className = h.ok ? '' : 'bad';
+    li.textContent = `${h.at} · ${h.tag} (${h.version}) · ${h.ok ? 'stabil' : 'Rollback' + (h.why ? ': ' + h.why : '')}`;
+    ul.appendChild(li);
+  });
+}
+async function ndInstall() {
+  if (!token) { if (await login()) info(); return; }
+  const v = $('ndcard').querySelector('.nd-sel').value;
+  if (!v) return;
+  const o = ((ndLast || {}).options || []).find(x => x.tag === v) || {};
+  if (!confirm(`InfiniDysk ${v} installieren?\n\nDie Konfiguration wird gesichert, das Image geladen und gestartet. Startet es nicht sauber, ` +
+               `kommen die letzte stabile Version und die gesicherte Konfiguration automatisch zurück.` +
+               (o.status === 'bad' ? '\n\nAchtung: diese Version startete beim letzten Versuch nicht.' : '') +
+               (o.kind === 'pre' || v === 'nightly' ? '\n\nVorab-/Nightly-Builds können die Datenbank umbauen – zurück auf eine ältere Version klappt dann evtl. nicht.' : '') +
+               '\n\nStreams sind kurz unterbrochen.')) return;
+  try {
+    const r = await withAuth(() => api('POST', '/run', { action: 'infinidysk-version', version: v }));
+    if (!r) return;
+    if (r.ok || r.status === 409) follow('infinidysk-version');
+    else alert(r.error || 'Fehler ' + r.status);
+  } catch { alert('Agent nicht erreichbar'); }
+}
 
 // ---- Watchdog-Karte (watchdog.json, alle 5 Min. vom Watchdog geschrieben) ------
 async function renderWatchdog() {
@@ -3761,6 +3954,48 @@ nd2_ver() {  # image -> Version (OCI-Label) oder kurze ID
   echo "${v:-?}"
 }
 
+nd2_digest() {  # image -> Registry-Digest (sha256:…) des Multi-Arch-Index, leer wenn unbekannt
+  local d; d=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null \
+               | grep -m1 -F "$(nd2_repo)@" || true)
+  echo "${d#*@}"
+}
+# Verlauf: jede erprobte Version mit Ergebnis (für die Auswahl im Dashboard/in der App)
+nd2_hist() {  # image tag ok|bad [grund]
+  local f="$STATE_DIR/infinidysk2.history"
+  mkdir -p "$STATE_DIR"
+  jq -nc --arg at "$(date '+%F %T')" --arg tag "$2" --arg v "$(nd2_ver "$1")" --arg d "$(nd2_digest "$1")" \
+         --arg id "$(nd2_id "$1" || true)" --argjson ok "$([[ $3 == ok ]] && echo true || echo false)" --arg why "${4:-}" \
+         '{at:$at, tag:$tag, version:$v, digest:$d, id:$id, ok:$ok, why:$why}' >> "$f" 2>/dev/null || true
+  [[ $(wc -l < "$f") -gt 200 ]] && { tail -n 100 "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"; }
+  return 0
+}
+# Zustand für den Agent (Versionsauswahl): $AGENT_STATE/infinidysk.json
+nd2_export() {
+  [[ -d $AGENT_STATE ]] || return 0
+  local cur="" ci="" bad st
+  if exists infinidysk; then ci=$(docker inspect -f '{{.Image}}' infinidysk 2>/dev/null || true); fi
+  [[ -n $ci ]] && cur=$(jq -nc --arg v "$(nd2_ver "$ci")" --arg d "$(nd2_digest "$ci")" --arg id "$ci" \
+                     --arg img "$(docker inspect -f '{{.Config.Image}}' infinidysk 2>/dev/null)" \
+                     --argjson run "$(running infinidysk && echo true || echo false)" \
+                     '{version:$v, digest:$d, id:$id, image:$img, running:$run}')
+  bad=$(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null || true)
+  st=$(sed -n 's/^id=//p' "$STATE_DIR/infinidysk2.stable" 2>/dev/null || true)
+  jq -n --argjson ndv "$(nd_ver)" --arg target "$ND2_TARGET" --arg repo "$(nd2_repo)" --arg plat "$ND2_PLATFORM" \
+        --argjson fixed "$([[ -n $ND2_IMG_FIXED ]] && echo true || echo false)" \
+        --argjson auto "$([[ $INFINIDYSK_AUTO_UPDATE == true ]] && echo true || echo false)" \
+        --argjson cur "${cur:-null}" --arg bad "$bad" \
+        --arg sid "$st" --arg sv "$(sed -n 's/^version=//p' "$STATE_DIR/infinidysk2.stable" 2>/dev/null || true)" \
+        --arg sd "$(sed -n 's/^digest=//p' "$STATE_DIR/infinidysk2.stable" 2>/dev/null | sed 's/.*@//' || true)" \
+        --arg since "$(sed -n 's/^since=//p' "$STATE_DIR/infinidysk2.stable" 2>/dev/null || true)" \
+        --slurpfile hist <(cat "$STATE_DIR/infinidysk2.history" 2>/dev/null || true) \
+        '{nd_ver:$ndv, target:$target, repo:$repo, platform:$plat, image_fixed:$fixed, auto_update:$auto, running:$cur,
+          stable:(if $sid == "" then null else {id:$sid, version:$sv, digest:$sd, since:$since} end),
+          bad_id:(if $bad == "" then null else $bad end),
+          history:($hist | reverse | .[0:30]), t:now}' > "$AGENT_STATE/infinidysk.json.tmp" 2>/dev/null \
+    && mv -f "$AGENT_STATE/infinidysk.json.tmp" "$AGENT_STATE/infinidysk.json" || rm -f "$AGENT_STATE/infinidysk.json.tmp"
+  return 0
+}
+
 # Image als stabil merken (lokaler Tag + Digest in der Zustandsdatei)
 nd2_mark_stable() {  # image
   local id dig; id=$(nd2_id "$1") || return 0
@@ -3795,9 +4030,10 @@ nd2_pick() {
   if ! nd2_id "$ND2_STABLE_TAG" >/dev/null && [[ ! -f $STATE_DIR/infinidysk2.stable ]] \
      && running infinidysk && [[ $(docker inspect -f '{{.Config.Image}}' infinidysk) == *infinidysk-next* ]]; then
     nd2_mark_stable "$(docker inspect -f '{{.Image}}' infinidysk)"
+    nd2_hist "$ND2_STABLE_TAG" "$(docker inspect -f '{{.Config.Image}}' infinidysk | sed 's/.*://')" ok "lief bereits"
     log "InfiniDysk: $(nd2_ver "$ND2_STABLE_TAG") als stabile Version gemerkt (Rückweg)"
   fi
-  if ! nd2_id "$IMG_INFINIDYSK2" >/dev/null; then
+  if (( ${ND2_FORCE_PULL:-0} )) || ! nd2_id "$IMG_INFINIDYSK2" >/dev/null; then
     printf '    lade %s ' "$IMG_INFINIDYSK2"
     if docker pull -q --platform "$ND2_PLATFORM" "$IMG_INFINIDYSK2" >/dev/null 2>&1; then echo " ok"
     else
@@ -3811,6 +4047,8 @@ nd2_pick() {
     warn "InfiniDysk: $IMG_INFINIDYSK2 ist kein $ND2_PLATFORM-Image ($(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$id"))"
     echo "$id" > "$STATE_DIR/infinidysk2.bad"
   fi
+  # bewusst in der Versionsauswahl gewählt: auch eine als defekt gemerkte Version noch einmal probieren
+  (( ${ND2_FORCE_PULL:-0} )) && nd2_arch_ok "$id" && rm -f "$STATE_DIR/infinidysk2.bad"
   if [[ $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$id" ]] && nd2_have_stable; then
     log "InfiniDysk: ${IMG_INFINIDYSK2##*:} ($(nd2_ver "$id")) ist als defekt gemerkt – bleibe auf $(nd2_ver "$ND2_STABLE_TAG")"
     ND2_IMG=$ND2_STABLE_TAG
@@ -3863,6 +4101,7 @@ nd2_rollback() {
   warn "InfiniDysk $bad_ver startet nicht sauber: $why"
   docker logs --tail 15 infinidysk 2>&1 | sed 's/^/      /' >&2 || true
   nd2_id "$ND2_IMG" > "$STATE_DIR/infinidysk2.bad" || true
+  nd2_hist "$ND2_IMG" "$ND2_TARGET" bad "$why"
   if ! nd2_have_stable; then
     warn "Keine stabile Version für den Rückweg vorhanden – InfiniDysk bleibt auf $bad_ver"
     notify "InfiniDysk-Update fehlgeschlagen" "$bad_ver: $why – kein Rückweg vorhanden" 3
@@ -4481,6 +4720,18 @@ $(if [[ $PLATFORM != unraid ]]; then echo "  • rclone wird abgeschaltet, Infin
 EOF
     if [[ ${1:-} != --yes ]]; then read -rp "Fortfahren? [j/N] " a; [[ $a =~ ^[jJyY] ]] || exit 0; fi
     ND_MIGRATE=1; APPLY=1; PULL=0 ;;
+  infinidysk-version)
+    [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
+    [[ $(nd_ver) == 2 ]] || die "Die Versionsauswahl gibt es nur für InfiniDysk 2.x (erst: bash $SELF_NAME infinidysk-upgrade)."
+    [[ -z $ND2_IMG_FIXED ]] || die "IMG_INFINIDYSK2 ist in der mediastack.conf fest gesetzt – dort entfernen, um die Version hier zu wählen."
+    _t=${1:-}
+    [[ $_t =~ $ND2_TAG_RE ]] || die "Aufruf: bash $SELF_NAME infinidysk-version latest|nightly|vX.Y.Z [--yes]"
+    echo "InfiniDysk 2.x → $_t: Image laden, starten, prüfen. Startet es nicht sauber, läuft wieder die letzte stabile Version."
+    if [[ ${2:-} != --yes ]]; then read -rp "Fortfahren? [j/N] " a; [[ $a =~ ^[jJyY] ]] || exit 0; fi
+    mkdir -p "$STATE_DIR"; echo "$_t" > "$STATE_DIR/infinidysk2.target"
+    ND2_TARGET=$_t; IMG_INFINIDYSK2="$(nd2_repo):$_t"; ND2_FORCE_PULL=1
+    log "InfiniDysk-Version: $_t"
+    APPLY=1; PULL=0 ;;
   infinidysk-rollback)
     [[ $EUID -eq 0 ]] || die "Bitte als root ausführen."
     [[ $(nd_ver) == 2 ]] || { log "InfiniDysk 1.x läuft bereits."; exit 0; }
@@ -4565,7 +4816,7 @@ if (( PULL )); then
     case $v in
       IMG_JELLYFIN)  [[ $MS_CT == jellyfin ]] || continue ;;
       IMG_INFINIDYSK)  [[ $(nd_ver) == 1 ]] || continue ;;
-      IMG_INFINIDYSK2) [[ $(nd_ver) == 2 ]] || continue ;;
+      IMG_INFINIDYSK2) [[ $(nd_ver) == 2 && $INFINIDYSK_AUTO_UPDATE == true ]] || continue ;;
       IMG_EMBY)      [[ $MS_CT == emby ]] || continue ;;
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
@@ -4720,7 +4971,8 @@ if [[ $(nd_ver) == 2 ]]; then
       if nd2_check; then
         [[ $ND2_IMG == "$ND2_STABLE_TAG" ]] || nd2_mark_stable "$ND2_IMG"
         rm -rf "$ND2_BACKUP"
-        (( ND2_TRIAL )) && { log "InfiniDysk $(nd2_ver "$ND2_IMG") läuft – als stabile Version gemerkt"; notify "InfiniDysk" "Update auf $(nd2_ver "$ND2_IMG") erfolgreich"; }
+        (( ND2_TRIAL )) && { nd2_hist "$ND2_IMG" "$ND2_TARGET" ok
+                             log "InfiniDysk $(nd2_ver "$ND2_IMG") läuft – als stabile Version gemerkt"; notify "InfiniDysk" "Update auf $(nd2_ver "$ND2_IMG") erfolgreich"; }
       elif [[ $ND2_IMG != "$ND2_STABLE_TAG" ]]; then
         nd2_rollback || true
       else
@@ -4739,13 +4991,14 @@ if [[ $(nd_ver) == 2 ]]; then
       nd_start1
     else
       log "InfiniDysk 2.x läuft – 1.x-Konfiguration bleibt als Rückweg in $APPDATA/infinidysk"; MOUNT_FIXED=1
-      nd2_mark_stable "$ND2_IMG"
+      nd2_mark_stable "$ND2_IMG"; nd2_hist "$ND2_IMG" "$ND2_TARGET" ok "Upgrade von 1.x"
       notify "InfiniDysk" "Upgrade auf 2.x erfolgreich"
     fi
   fi
 else
   nd_start1
 fi
+nd2_export
 wait_http "$ND" || die "InfiniDysk antwortet nicht – Logs: docker logs infinidysk"
 
 if [[ -z ${NZBDAV_API_KEY:-} || -z ${WEBDAV_USER:-} || -z ${WEBDAV_PASS:-} ]]; then

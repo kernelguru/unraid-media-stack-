@@ -142,6 +142,18 @@ actor AgentClient {
         tailCache = nil
     }
 
+    /// InfiniDysk-2.x-Versionen (ghcr.io) mit Verlauf stabil/defekt (ab API 4).
+    func infinidyskVersions(refresh: Bool = false) async throws -> NDVersions {
+        let query = refresh ? [URLQueryItem(name: "refresh", value: "1")] : []
+        return try decode(NDVersions.self, try await authed("GET", "infinidysk", query: query))
+    }
+
+    /// Installiert eine InfiniDysk-Version (latest, nightly, vX.Y.Z), testet sie und rollt bei Fehler zurück.
+    func installInfinidysk(version: String) async throws {
+        _ = try await authed("POST", "run", body: ["action": "infinidysk-version", "version": version])
+        tailCache = nil
+    }
+
     /// Startet einen Container neu. Gibt true zurück, wenn sich der Agent selbst neu startet.
     @discardableResult
     func restart(container: String) async throws -> Bool {

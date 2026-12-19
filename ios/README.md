@@ -1,6 +1,6 @@
 # Mediastack iOS-App
 
-SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.3.1 (Build 4), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
+SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.4.0 (Build 5), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
 
 **IPA-Source (AltStore, SideStore, Feather, ESign …):** Jeder Build auf main legt ein Release `ios-v<Version>-<Build>` mit der IPA und einer `source.json` an. In der Sideload-App einmal diese Source eintragen, neue Versionen erscheinen dann als Update:
 
@@ -27,7 +27,7 @@ Mindestversion: iOS 18. Unter iOS 26 nutzen die Karten Liquid Glass.
 - **InfiniDysk live (nur 2.x):** Lesedurchsatz, Download von den Providern, aktive Lesevorgänge (Datei, Client, Rate, Fortschritt), je Provider Rate, Verbindungen aktiv/max, Abruffehler pro Minute und Zustand (verbunden, pausiert, Login abgelehnt). Quelle ist `GET /api/v1/live` der InfiniDysk-Admin-API mit `X-Api-Key`; den Key setzt mediastack ab 4.10.0 (`ND_ADMIN_KEY`) und liefert ihn in `apps.json` als `admin_key` mit.
 - **Design (aus InfiniStream):** Farbverlauf-Hintergrund, Glas-Karten mit getönten Symbolen, Kennzahl-Kacheln und Sparklines. Bausteine in `Design/DesignSystem.swift` (`GlassCard`, `CardHeader`, `StatTile`, `StatusPill`, `appBackground()` …).
 - **Streaming (aus InfiniStream):** InfiniDysk 1.x und 2.x im Detail (System, Live, Wiedergaben, Provider, Warteschlange, Gesundheit, Cache, Import-Verlauf, Arr), rclone (Transfers, VFS-Cache, Remotes, System) und Statistik (Server-Auswertung und lokaler Live-Verlauf bis ca. 24 Std). Adressen und Schlüssel kommen automatisch aus `apps.json` (InfiniDysk: `key` bzw. `admin_key`, rclone aus „rclone RC“, nur mit `RCLONE_RC=true`); im Zahnrad lassen sie sich auch von Hand setzen.
-- **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container einzeln neu starten oder aktualisieren (Image laden, ab mediastack 4.9.0). Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
+- **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container einzeln neu starten oder aktualisieren (Image laden, ab mediastack 4.9.0). Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. **InfiniDysk-Version** (ab mediastack 4.13.0, nur 2.x): latest, nightly oder ein Release wählen; der Server testet die Version und rollt bei Problemen zurück, der Verlauf zeigt, was stabil lief. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
 - **Server trennen** (Menü oben rechts) löscht Adresse und alle Keys.
 
 Alles läuft nur im Heimnetz oder per VPN, wie der Stack selbst.

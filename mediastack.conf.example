@@ -98,7 +98,8 @@
 
 # InfiniDysk: Arr-Instanzen, Reparatur und Queue-Regeln automatisch setzen (UI dann schreibgeschützt)
 #INFINIDYSK_ARR=true
-#INFINIDYSK_CHANNEL="latest"            # InfiniDysk 2.x: latest oder nightly
+#INFINIDYSK_CHANNEL="latest"            # InfiniDysk 2.x: Startwert latest|nightly|vX.Y.Z (Auswahl im Dashboard/in der App hat Vorrang)
+#INFINIDYSK_AUTO_UPDATE=true            # Full-Update lädt auch InfiniDysk 2.x neu (false = nur über die Versionsauswahl)
 
 # Nur Releases mit deutscher Tonspur laden (TRaSH-Profile: Mindestpunktzahl 5000)
 #TRASH_GERMAN_ONLY=true
