@@ -47,13 +47,35 @@ struct SeerrClient {
     // MARK: Anfragen
 
     @discardableResult
-    func requestMovie(tmdbId: Int) async throws -> SeerrRequest {
-        try await post("request", body: SeerrNewRequest(mediaType: .movie, mediaId: tmdbId))
+    func requestMovie(tmdbId: Int, options: SeerrRequestOptions? = nil) async throws -> SeerrRequest {
+        var body = SeerrNewRequest(mediaType: .movie, mediaId: tmdbId)
+        body.apply(options)
+        return try await post("request", body: body)
     }
 
     @discardableResult
-    func requestTv(tmdbId: Int, tvdbId: Int?, seasons: SeerrNewRequest.Seasons) async throws -> SeerrRequest {
-        try await post("request", body: SeerrNewRequest(mediaType: .tv, mediaId: tmdbId, tvdbId: tvdbId, seasons: seasons))
+    func requestTv(tmdbId: Int, tvdbId: Int?, seasons: SeerrNewRequest.Seasons,
+                   options: SeerrRequestOptions? = nil) async throws -> SeerrRequest {
+        var body = SeerrNewRequest(mediaType: .tv, mediaId: tmdbId, tvdbId: tvdbId, seasons: seasons)
+        body.apply(options)
+        return try await post("request", body: body)
+    }
+
+    // MARK: Radarr/Sonarr-Einstellungen aus Seerr
+
+    /// Qualitätsprofile des Standard-Servers (ohne 4K) für Filme bzw. Serien.
+    /// nil, wenn in Seerr kein passender Server eingetragen ist.
+    func requestOptions(for type: SeerrMediaType) async throws -> SeerrRequestOptions? {
+        let service = type == .tv ? "sonarr" : "radarr"
+        let servers: [SeerrArrServer] = try await get("service/\(service)", query: [:])
+        let normal = servers.filter { $0.is4k != true }
+        guard let server = normal.first(where: { $0.isDefault == true }) ?? normal.first ?? servers.first else {
+            return nil
+        }
+        let details: SeerrArrServerDetails = try await get("service/\(service)/\(server.id)", query: [:])
+        let profileId = server.activeProfileId ?? details.server.activeProfileId ?? details.profiles.first?.id
+        return SeerrRequestOptions(serverId: server.id, profiles: details.profiles, profileId: profileId,
+                                   rootFolder: server.activeDirectory ?? details.rootFolders?.first?.path)
     }
 
     func requests(take: Int = 20, skip: Int = 0) async throws -> SeerrRequestList {
@@ -107,6 +129,7 @@ struct SeerrClient {
     }
 
     private struct ErrorBody: Decodable { let message: String? }
+
 
     private static let unreserved = CharacterSet(charactersIn:
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")

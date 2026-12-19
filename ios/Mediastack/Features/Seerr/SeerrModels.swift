@@ -217,6 +217,45 @@ struct SeerrNewRequest: Encodable {
     let mediaId: Int
     var tvdbId: Int?
     var seasons: Seasons?
+    /// Optional: Radarr/Sonarr-Server, Qualitätsprofil und Stammordner (nur für Admins/API-Key).
+    var serverId: Int?
+    var profileId: Int?
+    var rootFolder: String?
+    var is4k: Bool?
+}
+
+/// Ein in Seerr eingetragener Radarr- bzw. Sonarr-Server (GET /service/radarr).
+struct SeerrArrServer: Codable, Hashable, Identifiable {
+    let id: Int
+    let name: String?
+    let is4k: Bool?
+    let isDefault: Bool?
+    let activeProfileId: Int?
+    let activeDirectory: String?
+}
+
+struct SeerrQualityProfile: Codable, Hashable, Identifiable {
+    let id: Int
+    let name: String
+}
+
+struct SeerrRootFolder: Codable, Hashable {
+    let path: String
+}
+
+/// GET /service/radarr/{id}: Server samt Qualitätsprofilen und Stammordnern.
+struct SeerrArrServerDetails: Codable, Hashable {
+    let server: SeerrArrServer
+    let profiles: [SeerrQualityProfile]
+    let rootFolders: [SeerrRootFolder]?
+}
+
+/// Einstellungen, die man vor dem Anfragen wählen kann.
+struct SeerrRequestOptions: Equatable {
+    var serverId: Int
+    var profiles: [SeerrQualityProfile]
+    var profileId: Int?
+    var rootFolder: String?
 }
 
 enum SeerrImage {
@@ -224,5 +263,15 @@ enum SeerrImage {
     static func url(_ path: String?, size: String) -> URL? {
         guard let path, !path.isEmpty else { return nil }
         return URL(string: "https://image.tmdb.org/t/p/\(size)\(path)")
+    }
+}
+
+extension SeerrNewRequest {
+    mutating func apply(_ options: SeerrRequestOptions?) {
+        guard let options else { return }
+        serverId = options.serverId
+        profileId = options.profileId
+        rootFolder = options.rootFolder
+        is4k = false
     }
 }

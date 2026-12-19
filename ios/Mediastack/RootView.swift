@@ -9,7 +9,7 @@ struct RootView: View {
     @State private var tab: AppTab = .overview
 
     enum AppTab: Hashable {
-        case overview, status, requests, streaming, admin
+        case overview, status, requests, library, streaming, admin
     }
 
     var body: some View {
@@ -27,6 +27,9 @@ struct RootView: View {
                     }
                     Tab("Anfragen", systemImage: "film.stack", value: AppTab.requests) {
                         SeerrView()   // bringt einen eigenen NavigationStack mit
+                    }
+                    Tab("Bibliothek", systemImage: "books.vertical", value: AppTab.library) {
+                        LibraryView()   // Radarr/Sonarr + Mediaserver-Scan, eigener NavigationStack
                     }
                     Tab("Streaming", systemImage: "externaldrive.connected.to.line.below", value: AppTab.streaming) {
                         StreamingView()   // bringt einen eigenen NavigationStack mit
