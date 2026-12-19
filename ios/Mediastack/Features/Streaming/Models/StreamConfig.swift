@@ -47,7 +47,7 @@ struct StreamConfig: Codable, Equatable {
     var infiniAuth: InfiniAuth = .apiKey
     var infiniUser = ""
 
-    var rcloneEnabled = true
+    var rcloneEnabled = false
     var rcloneURL = "http://192.168.1.10:5572"
     var rcloneUser = ""
 
