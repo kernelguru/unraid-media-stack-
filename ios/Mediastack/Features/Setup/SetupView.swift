@@ -61,6 +61,7 @@ struct SetupView: View {
                 }
             }
         }
+        .appBackground()
         .navigationTitle("Einrichtung")
         .onAppear { fieldFocused = input.isEmpty }
     }

@@ -41,6 +41,7 @@ struct StatusView: View {
                 }
             }
         }
+        .appBackground()
         .navigationTitle("Status")
         .refreshable { await serverStore.refresh(includeCatalog: true) }
         .task {

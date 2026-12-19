@@ -11,18 +11,24 @@ struct OverviewTile<Accessory: View, Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Label(title, systemImage: systemImage)
-                    .font(.headline)
+            // Kopf wie in InfiniStream: Symbol in getöntem Quadrat, Titel, rechts Zusatz
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(tint)
+                    .frame(width: 30, height: 30)
+                    .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
                 accessory
             }
             content
         }
-        .padding()
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .card(tint: tint)
         .accessibilityElement(children: .contain)
     }
 }
@@ -192,7 +198,7 @@ struct InfiniDyskTile: View {
     var mountDetail: String?
 
     var body: some View {
-        OverviewTile(title: "InfiniDysk", systemImage: "arrow.down.circle", tint: .blue) {
+        OverviewTile(title: "InfiniDysk", systemImage: "tray.full.fill", tint: .indigo) {
             HStack(spacing: 6) {
                 StatusDot(up: online)
                 Text(online == true ? "online" : (online == false ? "offline" : "unbekannt"))
@@ -286,7 +292,7 @@ struct LogTile: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
     }
@@ -309,9 +315,11 @@ private struct OverviewJobBadge: View {
 struct InfiniDyskLiveTile: View {
     var load: OverviewLoad<InfiniDyskLive>
     var updated: Date?
+    /// Lesedurchsatz der letzten Minuten aus dem Live-Verlauf
+    var sparkline: [MetricPoint] = []
 
     var body: some View {
-        OverviewTile(title: "InfiniDysk live", systemImage: "gauge.with.dots.needle.67percent", tint: .teal) {
+        OverviewTile(title: "InfiniDysk live", systemImage: "gauge.with.dots.needle.67percent", tint: Theme.infini) {
             if let updated {
                 HStack(spacing: 4) {
                     Circle().fill(Color.green).frame(width: 7, height: 7)
@@ -334,12 +342,18 @@ struct InfiniDyskLiveTile: View {
 
     @ViewBuilder
     private func content(_ live: InfiniDyskLive) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            LiveFigure(title: "Lesedurchsatz", value: OverviewFormat.rate(live.readBps), systemImage: "play.circle")
-            LiveFigure(title: "Von Providern", value: OverviewFormat.rate(live.fetchBps), systemImage: "arrow.down.circle")
+        TileGrid {
+            StatTile(title: "Wiedergabe", value: OverviewFormat.rate(live.readBps),
+                     subtitle: "\(live.reads.count) Lesevorgänge", systemImage: "play.circle.fill", tint: Theme.read)
+            StatTile(title: "Von Providern", value: OverviewFormat.rate(live.fetchBps),
+                     subtitle: "\(live.activeConnections)/\(live.maxConnections) Verbindungen",
+                     systemImage: "antenna.radiowaves.left.and.right", tint: Theme.fetch)
+        }
+        if sparkline.count >= 2 {
+            Sparkline(points: sparkline, tint: Theme.read)
         }
         HStack(alignment: .top, spacing: 12) {
-            LiveFigure(title: "Lesevorgänge", value: "\(live.reads.count)", systemImage: "eye", small: true)
+            LiveFigure(title: "Abrufe/min", value: "\(live.requestsMinute)", systemImage: "arrow.down.doc", small: true)
             LiveFigure(title: "Verbindungen", value: "\(live.activeConnections)/\(live.maxConnections)",
                        systemImage: "point.3.connected.trianglepath.dotted", small: true)
             LiveFigure(title: "Fehler/min", value: "\(live.failuresMinute)", systemImage: "exclamationmark.triangle",

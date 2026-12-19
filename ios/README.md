@@ -1,6 +1,6 @@
 # Mediastack iOS-App
 
-SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.2.0 (Build 2), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
+SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.3.0 (Build 3), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
 
 **IPA-Source (AltStore, SideStore, Feather, ESign …):** Jeder Build auf main legt ein Release `ios-v<Version>-<Build>` mit der IPA und einer `source.json` an. In der Sideload-App einmal diese Source eintragen, neue Versionen erscheinen dann als Update:
 
@@ -12,11 +12,11 @@ Für ein neues Release `MARKETING_VERSION` bzw. `CURRENT_PROJECT_VERSION` im Xco
 
 ## Öffnen und starten
 
-1. `ios/Mediastack.xcodeproj` in Xcode 16 oder neuer öffnen.
+1. `ios/Mediastack.xcodeproj` in Xcode 26 (für Liquid Glass) oder Xcode 16 öffnen.
 2. Unter *Signing & Capabilities* dein Team auswählen (Bundle-ID ggf. anpassen, Standard `de.kernelguru.mediastack`).
 3. Auf dem iPhone starten. Beim ersten Verbinden fragt iOS nach dem Zugriff auf das lokale Netzwerk: erlauben.
 
-Mindestversion: iOS 17.
+Mindestversion: iOS 18. Unter iOS 26 nutzen die Karten Liquid Glass.
 
 ## Was die App macht
 
@@ -25,6 +25,8 @@ Mindestversion: iOS 17.
 - **Status:** Welche Dienste online sind und ob der rclone-Mount läuft, aus `status.json`. Aktualisiert alle 30 Sekunden, *Ziehen zum Aktualisieren* lädt auch `apps.json` neu. Älter als 5 Minuten gilt wie im Web-Dashboard als veraltet.
 - **Übersicht (live):** Kacheln für Dienste, laufende Streams, InfiniDysk-Warteschlange und Log. Aktualisiert sich selbst, solange sie offen ist: InfiniDysk-Live-Werte alle 2 s, Streams alle 4 s, der Rest alle 16 s.
 - **InfiniDysk live (nur 2.x):** Lesedurchsatz, Download von den Providern, aktive Lesevorgänge (Datei, Client, Rate, Fortschritt), je Provider Rate, Verbindungen aktiv/max, Abruffehler pro Minute und Zustand (verbunden, pausiert, Login abgelehnt). Quelle ist `GET /api/v1/live` der InfiniDysk-Admin-API mit `X-Api-Key`; den Key setzt mediastack ab 4.10.0 (`ND_ADMIN_KEY`) und liefert ihn in `apps.json` als `admin_key` mit.
+- **Design (aus InfiniStream):** Farbverlauf-Hintergrund, Glas-Karten mit getönten Symbolen, Kennzahl-Kacheln und Sparklines. Bausteine in `Design/DesignSystem.swift` (`GlassCard`, `CardHeader`, `StatTile`, `StatusPill`, `appBackground()` …).
+- **Streaming (aus InfiniStream):** InfiniDysk 1.x und 2.x im Detail (System, Live, Wiedergaben, Provider, Warteschlange, Gesundheit, Cache, Import-Verlauf, Arr), rclone (Transfers, VFS-Cache, Remotes, System) und Statistik (Server-Auswertung und lokaler Live-Verlauf bis ca. 24 Std). Adressen und Schlüssel kommen automatisch aus `apps.json` (InfiniDysk: `key` bzw. `admin_key`, rclone aus „rclone RC“, nur mit `RCLONE_RC=true`); im Zahnrad lassen sie sich auch von Hand setzen.
 - **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container einzeln neu starten oder aktualisieren (Image laden, ab mediastack 4.9.0). Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
 - **Server trennen** (Menü oben rechts) löscht Adresse und alle Keys.
 
@@ -36,7 +38,7 @@ Das Projekt nutzt synchronisierte Ordner (Xcode 16): jede `.swift`-Datei unter `
 
 ```
 Mediastack/
-  MediastackApp.swift        App-Einstieg, ServerStore in die Umgebung
+  MediastackApp.swift        App-Einstieg, ServerStore und MonitorStore in die Umgebung
   RootView.swift             Einrichtung oder Tabs (neue Tabs hier anhängen)
   Core/
     ServerConfig.swift       Dashboard-URL, Eingabe parsen, UserDefaults
@@ -44,7 +46,11 @@ Mediastack/
     DashboardModels.swift    AppCatalog/DashboardApp (apps.json), ServiceStatus (status.json)
     DashboardClient.swift    Laden der beiden JSON-Dateien, Fehlertexte
     ServerStore.swift        @Observable-Zustand, ServiceEndpoint für Features
+  Design/                    Design-System aus InfiniStream (Karten, Kacheln, Charts, Fmt)
   Features/
+    Streaming/               InfiniDysk/rclone/Statistik aus InfiniStream (MonitorStore, Clients, Ansichten)
+    Overview/                Übersicht mit Kacheln
+    Seerr/                   Anfragen
     Setup/                   Einrichtung
     Status/                  Status-Liste
     Admin/                   AgentClient (mediastack-agent), Admin-Tab, Live-Protokoll

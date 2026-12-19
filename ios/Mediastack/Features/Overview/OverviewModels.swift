@@ -23,6 +23,7 @@ struct OverviewServiceState: Sendable, Equatable, Identifiable {
 }
 
 struct OverviewServerSnapshot: Sendable, Equatable {
+    var serverName: String?
     var services: [OverviewServiceState] = []
     var checked: Date?
     var isStale = false

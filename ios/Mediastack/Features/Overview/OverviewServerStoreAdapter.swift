@@ -9,6 +9,7 @@ extension OverviewServerSnapshot {
     init(store: ServerStore) {
         let apps = store.catalog?.apps ?? []
         self.init()
+        serverName = store.config?.host
 
         if let status = store.status {
             // Reihenfolge wie im Dashboard (apps.json), Unbekanntes hinten alphabetisch
