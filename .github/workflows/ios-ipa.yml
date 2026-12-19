@@ -11,6 +11,8 @@ on:
 jobs:
   build:
     runs-on: macos-15
+    permissions:
+      contents: write     # Release + IPA-Source auf main
     steps:
       - uses: actions/checkout@v4
 
@@ -50,6 +52,8 @@ jobs:
           zip -qry "$name.ipa" Payload
           ls -lh "$name.ipa"
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -63,3 +67,54 @@ jobs:
           name: build-log
           path: ios/build.log
           if-no-files-found: ignore
+
+      # Nur auf main: GitHub-Release je App-Version mit der IPA und einer IPA-Source
+      # (AltStore/SideStore-Format, von Feather, ESign & Co. ebenfalls lesbar).
+      # Source-URL zum Eintragen, bleibt immer gleich:
+      #   https://github.com/<owner>/<repo>/releases/latest/download/source.json
+      # Gibt es die Version schon als Release, passiert nichts: vorher
+      # MARKETING_VERSION/CURRENT_PROJECT_VERSION hochzählen.
+      - name: Release und IPA-Source
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: ios
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.ipa.outputs.name }}
+          VER: ${{ steps.ipa.outputs.version }}
+          BUILD: ${{ steps.ipa.outputs.build }}
+        run: |
+          tag="ios-v$VER-$BUILD"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag gibt es schon – App-Version hochzählen für ein neues Release."
+            exit 0
+          fi
+          repo="$GITHUB_REPOSITORY"
+          ipa_url="https://github.com/$repo/releases/download/$tag/$NAME.ipa"
+          icon_url="https://raw.githubusercontent.com/$repo/main/ios/Mediastack/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          size=$(stat -f %z "$NAME.ipa")
+          today=$(date -u +%Y-%m-%d)
+          msg=$(git log -1 --format=%s)
+          jq -n --arg v "$VER" --arg b "$BUILD" --arg d "$today" --arg u "$ipa_url" \
+                --arg i "$icon_url" --arg m "$msg" --argjson s "$size" '{
+            name: "Mediastack",
+            identifier: "de.kernelguru.mediastack.source",
+            apps: [{
+              name: "Mediastack",
+              bundleIdentifier: "de.kernelguru.mediastack",
+              developerName: "kernelguru",
+              subtitle: "App für den Unraid-Media-Stack",
+              localizedDescription: "Status, Übersicht, Seerr-Anfragen und Admin-Aktionen für mediastack.sh.",
+              iconURL: $i,
+              tintColor: "1E88E5",
+              versions: [{version: $v, buildVersion: $b, date: $d, localizedDescription: $m,
+                          downloadURL: $u, size: $s, minOSVersion: "17.0"}],
+              version: $v, versionDate: $d, versionDescription: $m, downloadURL: $u, size: $s,
+              appPermissions: {entitlements: [], privacy: {}}
+            }],
+            news: []
+          }' > source.json
+          cp "$NAME.ipa" Mediastack.ipa
+          gh release create "$tag" "$NAME.ipa" Mediastack.ipa source.json \
+            --target "$GITHUB_SHA" --latest \
+            --title "Mediastack-App $VER ($BUILD)" \
+            --notes "Unsignierte IPA. IPA-Source: https://github.com/$repo/releases/latest/download/source.json"
