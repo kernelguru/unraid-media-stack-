@@ -29,7 +29,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.10.2"
+SCRIPT_VERSION="4.11.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -143,7 +143,7 @@ RCLONE_PLG_CONF="/boot/config/plugins/rclone/.rclone.conf"
 
 # Images
 IMG_INFINIDYSK="ghcr.io/infinidysk/infinidysk:latest"   # ggf. anpassen!
-IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:v2.1.0"   # 2.x (Rust, eingebauter Mount); feste Version, da latest/edge zeitweise kaputt war
+IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:latest"   # 2.x (Rust, eingebauter Mount); startet ein neues Image nicht, Rollback auf das letzte stabile
 IMG_RCLONE="rclone/rclone:latest"
 IMG_PROWLARR="lscr.io/linuxserver/prowlarr:latest"
 IMG_RADARR="lscr.io/linuxserver/radarr:latest"
@@ -3715,7 +3715,156 @@ nd_start2() {
   fi
   run_ct infinidysk $P_INFINIDYSK "" -- \
     --platform linux/amd64 "${env[@]}" -p "$P_INFINIDYSK:3000" "${vol[@]}" \
-    "$IMG_INFINIDYSK2"
+    "${ND2_IMG:-$IMG_INFINIDYSK2}"
+}
+
+# ---- InfiniDysk 2.x: latest mit automatischem Rollback ---------------------------------
+# 2.x läuft auf IMG_INFINIDYSK2 (latest). Startet ein neues Image nicht sauber (Absturz, Neustart-
+# Schleife, kein /healthz, falsche Architektur wie beim kaputten ARM-Image), kommt das zuletzt
+# funktionierende zurück, samt der Konfiguration von vor dem Update (neue Versionen migrieren die DB).
+#   ND2_STABLE_TAG             lokaler Tag des letzten Images, das sauber lief
+#   infinidysk2.stable         id/digest/version davon – Rückweg, falls "docker image prune -a" den Tag löscht
+#   infinidysk2.bad            Image-ID, die nicht startete -> wird erst wieder probiert, wenn latest sich ändert
+#   infinidysk-2.pre-update    Konfiguration vor dem Start eines noch nicht erprobten Images
+ND2_STABLE_TAG="mediastack/infinidysk-next:stable"
+ND2_FALLBACK_IMG="ghcr.io/infinidysk/infinidysk-next:v2.1.0"   # bekannt gut, falls noch nichts gemerkt ist
+ND2_BACKUP="$APPDATA/infinidysk-2.pre-update"
+ND2_START_TIMEOUT=${ND2_START_TIMEOUT:-300}
+ND2_TRIAL=0
+
+nd2_id()  { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null; }
+nd2_amd64() { [[ $(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null) == linux/amd64 ]]; }
+nd2_repo() { local r=${IMG_INFINIDYSK2%%@*}; [[ ${r##*/} == *:* ]] && r=${r%:*}; echo "$r"; }
+nd2_ver() {  # image -> Version (OCI-Label) oder kurze ID
+  local v id; v=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null || true)
+  if [[ -z $v || $v == "<no value>" ]]; then id=$(nd2_id "$1" || true); id=${id#sha256:}; v=${id:0:12}; fi
+  echo "${v:-?}"
+}
+
+# Image als stabil merken (lokaler Tag + Digest in der Zustandsdatei)
+nd2_mark_stable() {  # image
+  local id dig; id=$(nd2_id "$1") || return 0
+  [[ -n $id ]] || return 0
+  docker tag "$id" "$ND2_STABLE_TAG" >/dev/null 2>&1 || return 0
+  dig=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id" 2>/dev/null \
+        | grep -m1 -F "$(nd2_repo)@" || true)
+  mkdir -p "$STATE_DIR"
+  printf 'id=%s\ndigest=%s\nversion=%s\nsince=%s\n' "$id" "$dig" "$(nd2_ver "$id")" "$(date '+%F %T')" \
+    > "$STATE_DIR/infinidysk2.stable"
+  [[ $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$id" ]] && rm -f "$STATE_DIR/infinidysk2.bad"
+  return 0
+}
+
+# Stabiles Image lokal bereitstellen (Tag, sonst per Digest, sonst die bekannt gute Version laden)
+nd2_have_stable() {
+  nd2_id "$ND2_STABLE_TAG" >/dev/null && return 0
+  local ref dig; dig=$(sed -n 's/^digest=//p' "$STATE_DIR/infinidysk2.stable" 2>/dev/null || true)
+  for ref in $dig "$ND2_FALLBACK_IMG"; do
+    printf '    lade stabile InfiniDysk-Version %s ' "$ref"
+    if docker pull -q --platform linux/amd64 "$ref" >/dev/null 2>&1 && nd2_amd64 "$ref" \
+       && docker tag "$ref" "$ND2_STABLE_TAG" >/dev/null 2>&1; then echo " ok"; return 0; fi
+    echo " fehlgeschlagen"
+  done
+  return 1
+}
+
+# Welches Image starten? Setzt ND2_IMG (latest oder ND2_STABLE_TAG)
+nd2_pick() {
+  ND2_IMG=$IMG_INFINIDYSK2
+  # erster Lauf mit dieser Logik: was gerade läuft (bisher fest gepinnt), gilt als stabil
+  if ! nd2_id "$ND2_STABLE_TAG" >/dev/null && [[ ! -f $STATE_DIR/infinidysk2.stable ]] \
+     && running infinidysk && [[ $(docker inspect -f '{{.Config.Image}}' infinidysk) == *infinidysk-next* ]]; then
+    nd2_mark_stable "$(docker inspect -f '{{.Image}}' infinidysk)"
+    log "InfiniDysk: $(nd2_ver "$ND2_STABLE_TAG") als stabile Version gemerkt (Rückweg)"
+  fi
+  if ! nd2_id "$IMG_INFINIDYSK2" >/dev/null; then
+    printf '    lade %s ' "$IMG_INFINIDYSK2"
+    if docker pull -q --platform linux/amd64 "$IMG_INFINIDYSK2" >/dev/null 2>&1; then echo " ok"
+    else
+      echo " fehlgeschlagen"
+      nd2_have_stable && { ND2_IMG=$ND2_STABLE_TAG; warn "InfiniDysk: latest nicht ladbar – nehme die stabile Version"; }
+      return 0
+    fi
+  fi
+  local id; id=$(nd2_id "$IMG_INFINIDYSK2")
+  if ! nd2_amd64 "$id"; then
+    warn "InfiniDysk: $IMG_INFINIDYSK2 ist kein linux/amd64-Image ($(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$id"))"
+    echo "$id" > "$STATE_DIR/infinidysk2.bad"
+  fi
+  if [[ $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$id" ]] && nd2_have_stable; then
+    log "InfiniDysk: latest ($(nd2_ver "$id")) ist als defekt gemerkt – bleibe auf $(nd2_ver "$ND2_STABLE_TAG")"
+    ND2_IMG=$ND2_STABLE_TAG
+  fi
+  return 0
+}
+
+# Vor dem Start eines noch nicht erprobten Images: Container stoppen, Konfiguration sichern
+nd2_prepare() {
+  ND2_TRIAL=0
+  local id stable; id=$(nd2_id "$ND2_IMG" || true); stable=$(nd2_id "$ND2_STABLE_TAG" || true)
+  [[ -n $id && $id != "$stable" ]] || return 0
+  [[ $(docker inspect -f '{{.Image}}' infinidysk 2>/dev/null) == "$id" ]] && return 0   # läuft schon
+  ND2_TRIAL=1
+  [[ -n $(ls -A "$APPDATA/infinidysk-2" 2>/dev/null) ]] || return 0
+  log "InfiniDysk: neue Version $(nd2_ver "$id") – sichere die Konfiguration für den Rückweg"
+  if exists infinidysk; then remove_ct infinidysk; nd_release_mount; fi
+  rm -rf "$ND2_BACKUP"
+  if ! cp -a "$APPDATA/infinidysk-2" "$ND2_BACKUP"; then
+    rm -rf "$ND2_BACKUP"
+    if nd2_have_stable; then warn "  Sicherung fehlgeschlagen – bleibe auf der stabilen Version"; ND2_IMG=$ND2_STABLE_TAG; ND2_TRIAL=0
+    else warn "  Sicherung fehlgeschlagen – starte ohne Rückweg"; fi
+  fi
+  return 0
+}
+
+# Startet der Container sauber? /healthz antwortet und keine Neustarts/Abstürze
+nd2_check() {
+  ND_FAIL=""; local i=0 t=$ND2_START_TIMEOUT code st
+  printf '    prüfe Start von InfiniDysk ' 
+  while :; do
+    st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' infinidysk 2>/dev/null || echo "fehlt 0")
+    if [[ $st != "running 0" && $st != "created 0" ]]; then
+      echo " ($st)"; ND_FAIL="Container ${st% *}, Neustarts: ${st#* }"; return 1
+    fi
+    code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$ND/healthz" || true)
+    [[ $code =~ ^2 ]] && break
+    (( i++ >= t/3 )) && { echo " (HTTP ${code:-keine Antwort})"; ND_FAIL="/healthz nach ${t}s: HTTP ${code:-keine Antwort}"; return 1; }
+    printf '.'; sleep 3
+  done
+  sleep 15    # stürzt er kurz nach dem Start ab?
+  st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' infinidysk 2>/dev/null || echo "fehlt 0")
+  [[ $st == "running 0" ]] || { echo " ($st)"; ND_FAIL="kurz nach dem Start: ${st% *}, Neustarts: ${st#* }"; return 1; }
+  echo " ok"
+}
+
+# Neues Image startete nicht: merken, Konfiguration zurück, stabile Version starten
+nd2_rollback() {
+  local bad_ver why=$ND_FAIL; bad_ver=$(nd2_ver "$ND2_IMG")
+  warn "InfiniDysk $bad_ver startet nicht sauber: $why"
+  docker logs --tail 15 infinidysk 2>&1 | sed 's/^/      /' >&2 || true
+  nd2_id "$ND2_IMG" > "$STATE_DIR/infinidysk2.bad" || true
+  if ! nd2_have_stable; then
+    warn "Keine stabile Version für den Rückweg vorhanden – InfiniDysk bleibt auf $bad_ver"
+    notify "InfiniDysk-Update fehlgeschlagen" "$bad_ver: $why – kein Rückweg vorhanden" 3
+    return 1
+  fi
+  remove_ct infinidysk; nd_release_mount
+  if [[ -d $ND2_BACKUP ]]; then
+    rm -rf "$APPDATA/infinidysk-2.failed"
+    mv "$APPDATA/infinidysk-2" "$APPDATA/infinidysk-2.failed" && mv "$ND2_BACKUP" "$APPDATA/infinidysk-2"
+    log "  Konfiguration von vor dem Update zurückgeholt (Stand von $bad_ver: $APPDATA/infinidysk-2.failed)"
+  fi
+  ND2_IMG=$ND2_STABLE_TAG; ND2_TRIAL=0
+  log "InfiniDysk: Rollback auf $(nd2_ver "$ND2_IMG")"
+  nd_start2
+  if nd2_check; then
+    nd2_mark_stable "$ND2_IMG"
+    notify "InfiniDysk-Update zurückgerollt" "$bad_ver: $why – $(nd2_ver "$ND2_IMG") läuft wieder" 3
+  else
+    warn "Auch die stabile Version startet nicht: $ND_FAIL"
+    notify "InfiniDysk startet nicht" "$bad_ver und Rückweg $(nd2_ver "$ND2_IMG") fehlgeschlagen – docker logs infinidysk" 5
+    return 1
+  fi
 }
 
 # rclone abschalten, wenn InfiniDysk 2.x selbst mountet
@@ -4258,11 +4407,16 @@ case "$CMD" in
       [[ " ${CONTAINERS[*]} " == *" $c "* ]] || die "Unbekannter Container: $c (${CONTAINERS[*]})"
       exists "$c" || { warn "$c ist nicht angelegt – übersprungen"; continue; }
       _img=$(docker inspect -f '{{.Config.Image}}' "$c"); _old=$(docker inspect -f '{{.Image}}' "$c")
+      _pf=()
+      # InfiniDysk 2.x: immer gegen latest prüfen (auch wenn gerade die stabile Version läuft)
+      if [[ $c == infinidysk && $(nd_ver) == 2 ]]; then _img=$IMG_INFINIDYSK2; _pf=(--platform linux/amd64); fi
       log "Hole $_img"
-      docker pull -q "$_img" >/dev/null || die "Pull fehlgeschlagen: $_img"
+      docker pull -q "${_pf[@]}" "$_img" >/dev/null || die "Pull fehlgeschlagen: $_img"
       _new=$(docker image inspect -f '{{.Id}}' "$_img")
       if [[ $_new == "$_old" ]]; then
         log "$c: Image ist bereits aktuell"
+      elif [[ $c == infinidysk && $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$_new" ]]; then
+        log "$c: latest ist die Version, die zuletzt nicht startete – bleibt auf der stabilen"
       else
         remove_ct "$c" && log "$c: neues Image – wird neu angelegt (Daten bleiben)"
       fi
@@ -4401,7 +4555,8 @@ if (( PULL )); then
       IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
       IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
     esac
-    docker pull -q "${!v}" >/dev/null && echo "    ${!v}" || warn "Pull fehlgeschlagen: ${!v}"
+    _pf=(); [[ $v == IMG_INFINIDYSK2 ]] && _pf=(--platform linux/amd64)
+    docker pull -q "${_pf[@]}" "${!v}" >/dev/null && echo "    ${!v}" || warn "Pull fehlgeschlagen: ${!v}"
   done
 fi
 
@@ -4534,7 +4689,25 @@ if (( ND_MIGRATE )) && [[ $(nd_ver) == 1 ]]; then
   else warn "Upgrade abgebrochen – InfiniDysk 1.x bleibt"; notify "InfiniDysk-Upgrade abgebrochen" "${ND_FAIL:-siehe Protokoll}" 3; fi
 fi
 if [[ $(nd_ver) == 2 ]]; then
+  nd2_pick
+  (( ND_MIGRATED )) || nd2_prepare
+  _nd_before=$(docker inspect -f '{{.Id}}' infinidysk 2>/dev/null || true)
   nd_start2
+  _nd_after=$(docker inspect -f '{{.Id}}' infinidysk 2>/dev/null || true)
+  if (( ! ND_MIGRATED )); then
+    if [[ $_nd_after != "$_nd_before" ]] || (( ND2_TRIAL )); then
+      # neu angelegt: erst als stabil merken, wenn er sauber hochkommt – sonst Rollback
+      if nd2_check; then
+        [[ $ND2_IMG == "$ND2_STABLE_TAG" ]] || nd2_mark_stable "$ND2_IMG"
+        rm -rf "$ND2_BACKUP"
+        (( ND2_TRIAL )) && { log "InfiniDysk $(nd2_ver "$ND2_IMG") läuft – als stabile Version gemerkt"; notify "InfiniDysk" "Update auf $(nd2_ver "$ND2_IMG") erfolgreich"; }
+      elif [[ $ND2_IMG != "$ND2_STABLE_TAG" ]]; then
+        nd2_rollback || true
+      else
+        warn "InfiniDysk (stabile Version) startet nicht sauber: $ND_FAIL"
+      fi
+    fi
+  fi
   if (( ND_MIGRATED )); then
     # erster Start: 2.x importiert die 1.x-Daten (bis zu 10 Min.)
     if ! wait_http "$ND/healthz" 900 || ! nd_verify; then
@@ -4546,6 +4719,7 @@ if [[ $(nd_ver) == 2 ]]; then
       nd_start1
     else
       log "InfiniDysk 2.x läuft – 1.x-Konfiguration bleibt als Rückweg in $APPDATA/infinidysk"; MOUNT_FIXED=1
+      nd2_mark_stable "$ND2_IMG"
       notify "InfiniDysk" "Upgrade auf 2.x erfolgreich"
     fi
   fi

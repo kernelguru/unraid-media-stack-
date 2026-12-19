@@ -256,6 +256,11 @@ Standard ist weiterhin InfiniDysk 1.x. Den Umstieg auf 2.x (Neuentwicklung in Ru
 
 Radarr/Sonarr und AIOStreams nutzen weiter denselben Port, der API-Key bleibt. Arr-Instanzen und Bibliotheksordner setzt das Script per `INFINIDYSK__…`-Variablen (im UI gesperrt). Die Queue-Regeln von 1.x gibt es in 2.x so nicht mehr, 2.x räumt hängende Imports selbst auf (`arr.queue_management`).
 
+**Updates mit automatischem Rollback (ab Script 4.11.0):** 2.x läuft auf `infinidysk-next:latest` statt auf einer festen Version. Wird ein neues Image gestartet (Update, Full-Update, `update-ct infinidysk`, Knopf in der App), sichert das Script vorher `appdata/infinidysk-2` nach `appdata/infinidysk-2.pre-update` und prüft danach bis zu 5 Minuten (`ND2_START_TIMEOUT`), ob der Container läuft, nicht neu startet und `/healthz` antwortet. Ein Image, das nicht `linux/amd64` ist (wie das kaputte ARM-Image), wird gar nicht erst gestartet.
+- **Klappt der Start:** Das Image wird als stabil gemerkt (lokaler Tag `mediastack/infinidysk-next:stable`, Digest in `appdata/mediastack/infinidysk2.stable`), die Sicherung gelöscht.
+- **Klappt er nicht:** Die Konfiguration von vor dem Update kommt zurück (der Stand der kaputten Version bleibt in `appdata/infinidysk-2.failed`), die letzte stabile Version startet wieder, und Gotify meldet den Grund. Das kaputte Image wird gemerkt und erst wieder probiert, wenn `latest` ein anderes Image liefert.
+- Beim ersten Lauf gilt die bisher laufende Version als stabil. Fehlt der Tag (z. B. nach `docker image prune -a`), lädt das Script die stabile Version per Digest neu, notfalls `v2.1.0`.
+
 **Proxmox-LXC:** Im unprivilegierten LXC kann 2.x den FUSE-Readahead nicht setzen (Warnung beim Start, die Wiedergabe läuft trotzdem). Abhilfe auf dem **Proxmox-Host**: `extras/proxmox-infinidysk-tune.sh` herunterladen und `bash proxmox-infinidysk-tune.sh install <LXC-ID>` ausführen. Ein Timer setzt dann jede Minute für genau diesen Mount `read_ahead_kb=5000`, `max_background=64` und `congestion_threshold=48` (Preset „Balanced“). Kontrolle mit `… status`, entfernen mit `… uninstall`.
 
 **Zurück:** *System → InfiniDysk 1.x* oder `bash mediastack.sh infinidysk-rollback`. Dann gilt wieder der Stand von vor dem Upgrade, was unter 2.x hinzukam, wird nicht übernommen.
