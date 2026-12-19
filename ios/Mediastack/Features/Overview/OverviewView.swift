@@ -6,6 +6,7 @@ import SwiftUI
 /// und die App im Vordergrund ist. Pull-to-Refresh lädt zusätzlich apps.json neu.
 struct OverviewView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(MonitorStore.self) private var monitor
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = OverviewModel()
 
@@ -24,8 +25,26 @@ struct OverviewView: View {
             lastRefresh: model.lastRefresh,
             serverError: store.lastError,
             infiniDyskLive: model.infiniDyskLive,
-            liveUpdated: model.lastLiveRefresh)
+            liveUpdated: model.lastLiveRefresh,
+            streamingStates: [monitor.infiniState, monitor.rcloneState],
+            liveSparkline: monitor.points(\.infiniReadBps),
+            showInfiniV1Card: model.infiniDyskLive == nil && monitor.config.infiniEnabled && monitor.isInfiniV1,
+            showRcloneCard: monitor.config.rcloneEnabled)
         .navigationTitle("Übersicht")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if store.isRefreshing {
+                    ProgressView()
+                } else {
+                    Button {
+                        Task { await reload(includeCatalog: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("Aktualisieren")
+                }
+            }
+        }
         .refreshable { await reload(includeCatalog: true) }
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else { return }
@@ -62,25 +81,36 @@ struct OverviewContent: View {
     var serverError: String? = nil
     var infiniDyskLive: OverviewLoad<InfiniDyskLive>? = nil
     var liveUpdated: Date? = nil
+    /// Zustand von InfiniDysk/rclone aus der Überwachung (für den Kopf)
+    var streamingStates: [ServiceState] = []
+    var liveSparkline: [MetricPoint] = []
+    /// Karten, die MonitorStore aus der Umgebung brauchen
+    var showInfiniV1Card = false
+    var showRcloneCard = false
 
     private let columns = [GridItem(.adaptive(minimum: 320), spacing: 16, alignment: .top)]
 
     var body: some View {
         ScrollView {
-            if let serverError {
-                Label(serverError, systemImage: "wifi.exclamationmark")
-                    .font(.subheadline)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding([.horizontal, .top])
+            VStack(spacing: 16) {
+                OverviewHeaderCard(server: server, lastRefresh: lastRefresh, streamingStates: streamingStates)
+                if let serverError {
+                    ErrorBanner(message: serverError, systemImage: "wifi.exclamationmark")
+                }
             }
+            .padding([.horizontal, .top])
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ServicesTile(server: server)
                 StreamsTile(load: streams, serverName: server.mediaServer?.name ?? "Mediaserver")
+                if let infiniDyskLive {
+                    InfiniDyskLiveTile(load: infiniDyskLive, updated: liveUpdated, sparkline: liveSparkline)
+                } else if showInfiniV1Card {
+                    OverviewInfiniV1Card()
+                }
                 InfiniDyskTile(load: infiniDysk, online: server.isUp("InfiniDysk"),
                                mountOK: server.mountOK, mountDetail: server.mountDetail)
-                if let infiniDyskLive {
-                    InfiniDyskLiveTile(load: infiniDyskLive, updated: liveUpdated)
+                if showRcloneCard {
+                    OverviewRcloneCard()
                 }
                 LogTile(load: log, needsLogin: logNeedsLogin)
             }
@@ -96,7 +126,8 @@ struct OverviewContent: View {
             .foregroundStyle(.secondary)
             .padding(.bottom)
         }
-        .background(Color(.systemGroupedBackground))
+        .scrollContentBackground(.hidden)
+        .background { AppBackground() }
     }
 }
 

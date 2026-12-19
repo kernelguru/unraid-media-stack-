@@ -33,6 +33,7 @@ struct SeerrDetailView: View {
             }
             .padding()
         }
+        .appBackground()
         .navigationTitle(item.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetails() }

@@ -41,6 +41,7 @@ struct SeerrRequestsView: View {
                 ContentUnavailableView("Keine Anfragen", systemImage: "tray")
             }
         }
+        .appBackground()
         .navigationTitle("Anfragen")
         .refreshable { await load() }
         .task { if rows.isEmpty { await load() } }

@@ -37,6 +37,7 @@ struct AdminView: View {
                 containersSection
             }
         }
+        .appBackground()
         .navigationTitle("Admin")
         .refreshable { await reload() }
         .task(id: loggedIn) {

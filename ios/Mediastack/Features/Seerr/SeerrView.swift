@@ -19,6 +19,7 @@ struct SeerrView: View {
                                            description: Text("Das Dashboard meldet keinen Seerr-Dienst."))
                 }
             }
+            .appBackground()
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
