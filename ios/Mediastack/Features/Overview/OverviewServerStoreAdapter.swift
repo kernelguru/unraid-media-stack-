@@ -51,7 +51,7 @@ extension AgentClient: OverviewLogSource {
             let job = tail.job
             return OverviewLogSnapshot(
                 lines: tail.lines,
-                job: OverviewJobState(running: job.running, action: job.action, started: job.started, rc: job.rc))
+                job: OverviewJobState(running: job.running, action: job.action == "update-ct" ? job.title : job.action, started: job.started, rc: job.rc))
         } catch AgentError.notLoggedIn {
             throw OverviewLogError.notLoggedIn
         }

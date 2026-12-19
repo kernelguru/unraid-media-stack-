@@ -12,6 +12,7 @@
 #    bash mediastack.sh full-update     -> zusätzlich alle genutzten Images neu laden
 #    bash mediastack.sh self-update     -> Script von GitHub holen, danach "update"
 #    bash mediastack.sh recreate NAME.. -> einzelne Container neu anlegen
+#    bash mediastack.sh update-ct NAME.. -> Image einzelner Container neu laden, bei Änderung neu anlegen
 #    bash mediastack.sh status          -> Container-Status anzeigen
 #    bash mediastack.sh doctor [--yes]  -> rclone-Mount prüfen + reparieren
 #    bash mediastack.sh notify-test     -> Gotify-Testnachricht
@@ -22,13 +23,13 @@
 #    bash mediastack.sh watchdog pause|resume -> Mount-Überwachung pausieren
 #    bash mediastack.sh dashboard-status -> Status fürs Dashboard schreiben (läuft minütlich)
 #    bash mediastack.sh remove          -> Container entfernen (Daten bleiben!)
-#  Self-Update, Update, Doctor und Neustarts gehen auch im Dashboard (Admin-Login, nur LAN).
+#  Self-Update, Update, Doctor, Neustarts und update-ct gehen auch im Dashboard/in der App (Admin-Login, nur LAN).
 #
 #  Eigene Werte: entweder unten im Block "KONFIGURATION" ändern oder eine Datei
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.8.0"
+SCRIPT_VERSION="4.9.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -729,7 +730,7 @@ ACTIONS = {"self-update": ["self-update"], "update": ["update"], "full-update": 
 IMG_TTL = 6 * 3600
 images = {"t": 0, "items": [], "busy": False}
 TTL = 8 * 3600
-API_VERSION = 2                      # 2: Sitzungen überstehen Neustarts, /api/info mit containers
+API_VERSION = 3                      # 2: Sitzungen überstehen Neustarts, /api/info mit containers; 3: run update-ct
 sessions, lock, fails = {}, threading.Lock(), {"n": 0}
 SESS_FILE = f"{STATE}/sessions.json"
 # Sitzungen gelten nur für diese Zugangsdaten (Passwortwechsel meldet alle ab)
@@ -895,6 +896,8 @@ def notify_changes():
     if j["action"] and not j["running"] and j["rc"] is not None and n.get("job") != j["started"]:
         name = {"self-update": "Self-Update", "update": "Update", "full-update": "Full-Update",
                 "doctor": "Doctor"}.get(j["action"], j["action"])
+        if j["action"] == "update-ct":
+            name = "Update " + str(j.get("target") or "Container")
         if j["rc"] == 0:
             notify(name, "erfolgreich abgeschlossen")
         else:
@@ -1196,19 +1199,22 @@ def job_state():
         pass
     if not running and rc is None and meta:
         rc = -1                      # Job-Container weg, ohne Exit-Code
-    return {"running": running, "action": meta.get("action"), "started": meta.get("started"),
-            "rc": None if running else rc}
+    return {"running": running, "action": meta.get("action"), "target": meta.get("target"),
+            "started": meta.get("started"), "rc": None if running else rc}
 
 
-def start_job(action):
+def start_job(action, target=None):
+    """target: Container für update-ct (vorher gegen CONF["containers"] geprüft)."""
     if job_state()["running"]:
         return 409, {"error": "Es läuft bereits eine Aktion."}
-    args = " ".join(shlex.quote(a) for a in ACTIONS[action])
+    argv = ["update-ct", target] if action == "update-ct" else ACTIONS[action]
+    args = " ".join(shlex.quote(a) for a in argv)
     hs = CONF["state"]; log, rcf = f"{hs}/job.log", f"{hs}/job.rc"
     for f in ("job.log", "job.rc"):
         try: os.remove(f"{STATE}/{f}")
         except OSError: pass
-    json.dump({"action": action, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, open(f"{STATE}/job.json", "w"))
+    json.dump({"action": action, "target": target, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+              open(f"{STATE}/job.json", "w"))
     script = (f"exec >{shlex.quote(log)} 2>&1 </dev/null; cd {shlex.quote(CONF['script_dir'])}; "
               f"echo \"### {action} – $(date '+%d.%m.%Y %H:%M:%S')\"; "
               f"bash {shlex.quote(CONF['self'])} {args}; rc=$?; echo; echo \"### Ende (Exit $rc)\"; "
@@ -1380,6 +1386,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(code, r)
         if p == "/api/run":
             a = b.get("action")
+            if a == "update-ct":
+                c = b.get("container")
+                if c not in CONF["containers"] + ["mediastack-agent"]:
+                    return self.send(400, {"error": "unbekannter Container"})
+                r = start_job(a, c)
+                if r[0] == 200:
+                    images["t"] = 0      # nach dem Lauf neu prüfen
+                return self.send(*r)
             if a not in ACTIONS:
                 return self.send(400, {"error": "unbekannte Aktion"})
             r = start_job(a)
@@ -2789,7 +2803,7 @@ let token = null;
 try { token = sessionStorage.getItem('mstok'); } catch {}
 const $ = id => document.getElementById(id);
 const strip = t => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
-const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor',
+const NAMES = { 'self-update': 'Self-Update', update: 'Update', 'full-update': 'Full-Update', doctor: 'Doctor', 'update-ct': 'Container-Update',
                 'conf-migrate': 'Übernahme aus mediastack.conf', 'mediaserver-emby': 'Wechsel zu Emby',
                 'mediaserver-jellyfin': 'Wechsel zu Jellyfin', 'infinidysk-upgrade': 'Upgrade auf InfiniDysk 2.x',
                 'infinidysk-rollback': 'Zurück zu InfiniDysk 1.x' };
@@ -4228,6 +4242,21 @@ case "$CMD" in
     for c in "$@"; do
       [[ " ${CONTAINERS[*]} " == *" $c "* ]] || die "Unbekannter Container: $c (${CONTAINERS[*]})"
       exists "$c" && remove_ct "$c" && log "$c entfernt – wird neu angelegt"
+    done ;;
+  update-ct)
+    [[ $# -gt 0 ]] || die "Welche Container? z. B.: bash $SELF_NAME update-ct jellyfin"
+    for c in "$@"; do
+      [[ " ${CONTAINERS[*]} " == *" $c "* ]] || die "Unbekannter Container: $c (${CONTAINERS[*]})"
+      exists "$c" || { warn "$c ist nicht angelegt – übersprungen"; continue; }
+      _img=$(docker inspect -f '{{.Config.Image}}' "$c"); _old=$(docker inspect -f '{{.Image}}' "$c")
+      log "Hole $_img"
+      docker pull -q "$_img" >/dev/null || die "Pull fehlgeschlagen: $_img"
+      _new=$(docker image inspect -f '{{.Id}}' "$_img")
+      if [[ $_new == "$_old" ]]; then
+        log "$c: Image ist bereits aktuell"
+      else
+        remove_ct "$c" && log "$c: neues Image – wird neu angelegt (Daten bleiben)"
+      fi
     done ;;
   install)  ;;
   mediaserver)

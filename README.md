@@ -61,7 +61,7 @@ Oben im Dashboard steht die Script-Version. Gibt es auf GitHub eine neuere, sieh
 | Full-Update | `bash mediastack.sh full-update`: alle genutzten Images neu laden, Container mit neuem Image neu anlegen |
 | Doctor | `bash mediastack.sh doctor --yes`: Mount prüfen und automatisch reparieren |
 
-Auf jeder Karte gibt es zusätzlich **↻ Neu starten** für den jeweiligen Dienst. Die Ausgabe läuft live in einem Konsolenfenster mit.
+Auf jeder Karte gibt es zusätzlich **↻ Neu starten** für den jeweiligen Dienst. In der iOS-App kann man außerdem einen einzelnen Container aktualisieren (`bash mediastack.sh update-ct NAME`): Image neu laden und den Container nur bei neuem Image neu anlegen. Die Ausgabe läuft live in einem Konsolenfenster mit.
 
 - **Login:** Die Knöpfe verlangen den Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`). Links, Status und Keys bleiben wie bisher ohne Login sichtbar.
 - **Nur im LAN:** nginx lässt `/api/` nur von privaten Adressen zu und lehnt Anfragen über einen Reverse Proxy ab (`X-Forwarded-For`). Über den Proxy siehst du das Dashboard, aber ohne Knöpfe.

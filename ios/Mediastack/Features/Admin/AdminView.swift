@@ -10,6 +10,7 @@ struct AdminView: View {
     @State private var working = false
     @State private var pendingAction: AgentAction?
     @State private var pendingRestart: AgentContainer?
+    @State private var pendingUpdate: AgentContainer?
     @State private var showLog = false
     @State private var notice: String?
 
@@ -74,6 +75,16 @@ struct AdminView: View {
                             presenting: pendingRestart) { container in
             Button("Neu starten", role: .destructive) { restart(container) }
         }
+        .confirmationDialog(pendingUpdate.map { "\($0.name) aktualisieren?" } ?? "",
+                            isPresented: Binding(get: { pendingUpdate != nil }, set: { if !$0 { pendingUpdate = nil } }),
+                            titleVisibility: .visible,
+                            presenting: pendingUpdate) { container in
+            Button("Image laden und aktualisieren") { update(container) }
+        } message: { container in
+            Text(info?.imageUpdate(for: container.name) == true
+                 ? "Ein neues Image ist verfügbar. \(container.name) wird damit neu angelegt, die Daten bleiben erhalten."
+                 : "Lädt das aktuelle Image. Ist es neuer, wird \(container.name) neu angelegt, die Daten bleiben erhalten.")
+        }
         .sheet(isPresented: $showLog) {
             NavigationStack { AgentLogView() }
         }
@@ -99,7 +110,7 @@ struct AdminView: View {
                     HStack(spacing: 12) {
                         JobBadge(job: job)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(AgentAction.title(for: job.action)).foregroundStyle(.primary)
+                            Text(job.title).foregroundStyle(.primary)
                             Text(jobDetail(job)).font(.footnote).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -141,7 +152,16 @@ struct AdminView: View {
                             if let status = container.status { Text(status).font(.caption).foregroundStyle(.secondary) }
                         }
                         Spacer()
-                        if info?.imageUpdate(for: container.name) == true {
+                        let hasUpdate = info?.imageUpdate(for: container.name) == true
+                        if info?.canUpdateContainers == true {
+                            Button { pendingUpdate = container } label: {
+                                Image(systemName: hasUpdate ? "arrow.down.circle.fill" : "arrow.down.circle")
+                                    .foregroundStyle(hasUpdate ? Color.orange : Color.accentColor)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(working || jobRunning)
+                            .accessibilityLabel(hasUpdate ? "\(container.name) aktualisieren (neues Image)" : "\(container.name) aktualisieren")
+                        } else if hasUpdate {
                             Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
                                 .accessibilityLabel("Neues Image verfügbar")
                         }
@@ -161,7 +181,9 @@ struct AdminView: View {
             Text("Container")
         } footer: {
             if info?.images?.items.contains(where: { $0.update == true }) == true {
-                Text("Orange markierte Container haben ein neues Image. Full-Update lädt es.")
+                Text(info?.canUpdateContainers == true
+                     ? "Orange markierte Container haben ein neues Image. Der Pfeil lädt es für diesen Container, Full-Update für alle."
+                     : "Orange markierte Container haben ein neues Image. Full-Update lädt es.")
             }
         }
     }
@@ -187,6 +209,24 @@ struct AdminView: View {
             defer { working = false }
             do {
                 try await agent.run(action)
+                notice = nil
+                showLog = true
+                await reload()
+            } catch AgentError.notLoggedIn {
+                loggedIn = false
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func update(_ container: AgentContainer) {
+        guard let agent = serverStore.agent else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                try await agent.updateContainer(container.name)
                 notice = nil
                 showLog = true
                 await reload()
