@@ -26,6 +26,13 @@ struct DashboardApp: Codable, Equatable, Identifiable {
     var user: String?
     /// Bezeichnung des Schlüssels, wenn es kein API-Key ist ("Passwort", "Install-Link")
     var keyLabel: String?
+    /// Nur InfiniDysk: 2 bei InfiniDysk 2.x (ab mediastack 4.10.0 in apps.json)
+    var ndVer: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case name, desc, url, ping, icon, ct, user, keyLabel
+        case ndVer = "nd_ver"
+    }
 
     /// Stabile ID, auch Name des Keychain-Eintrags.
     var id: String { ct ?? name.lowercased().replacingOccurrences(of: " ", with: "-") }
@@ -76,6 +83,13 @@ struct DashboardAppSecret: Decodable {
     var name: String
     var ct: String?
     var key: String?
+    /// Zweiter Schlüssel, z. B. der Admin-API-Key von InfiniDysk 2.x
+    var adminKey: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, ct, key
+        case adminKey = "admin_key"
+    }
 
     var id: String { ct ?? name.lowercased().replacingOccurrences(of: " ", with: "-") }
 }

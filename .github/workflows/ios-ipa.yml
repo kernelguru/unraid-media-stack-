@@ -37,17 +37,24 @@ jobs:
           test -x build/Release-iphoneos/Mediastack.app/Mediastack
 
       - name: IPA packen
+        id: ipa
         working-directory: ios
         run: |
+          plist=build/Release-iphoneos/Mediastack.app/Info.plist
+          ver=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$plist")
+          build=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$plist")
+          name="Mediastack-$ver-$build-unsigned"
+          echo "App-Version $ver (Build $build)"
           mkdir -p Payload
           cp -R build/Release-iphoneos/Mediastack.app Payload/
-          zip -qry Mediastack-unsigned.ipa Payload
-          ls -lh Mediastack-unsigned.ipa
+          zip -qry "$name.ipa" Payload
+          ls -lh "$name.ipa"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Mediastack-unsigned-ipa
-          path: ios/Mediastack-unsigned.ipa
+          name: ${{ steps.ipa.outputs.name }}-ipa
+          path: ios/${{ steps.ipa.outputs.name }}.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4

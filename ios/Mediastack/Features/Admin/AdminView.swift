@@ -79,11 +79,21 @@ struct AdminView: View {
                             isPresented: Binding(get: { pendingUpdate != nil }, set: { if !$0 { pendingUpdate = nil } }),
                             titleVisibility: .visible,
                             presenting: pendingUpdate) { container in
-            Button("Image laden und aktualisieren") { update(container) }
+            if info?.canUpdateContainers == true {
+                Button("Image laden und aktualisieren") { update(container) }
+            } else {
+                // Älteres Server-Script (API < 3): kein Einzel-Update, aber die Wege dorthin anbieten
+                Button("Self-Update starten") { start(.selfUpdate) }
+                Button("Full-Update (alle Container)") { start(.fullUpdate) }
+            }
         } message: { container in
-            Text(info?.imageUpdate(for: container.name) == true
+            if info?.canUpdateContainers != true {
+                Text("Einzelne Container aktualisieren braucht mediastack 4.9.0 auf dem Server, installiert ist \(info?.local ?? "eine ältere Version"). Self-Update holt die neue Version, Full-Update lädt die Images aller Container.")
+            } else {
+                Text(info?.imageUpdate(for: container.name) == true
                  ? "Ein neues Image ist verfügbar. \(container.name) wird damit neu angelegt, die Daten bleiben erhalten."
                  : "Lädt das aktuelle Image. Ist es neuer, wird \(container.name) neu angelegt, die Daten bleiben erhalten.")
+            }
         }
         .sheet(isPresented: $showLog) {
             NavigationStack { AgentLogView() }
@@ -162,8 +172,12 @@ struct AdminView: View {
                             .disabled(working || jobRunning)
                             .accessibilityLabel(hasUpdate ? "\(container.name) aktualisieren (neues Image)" : "\(container.name) aktualisieren")
                         } else if hasUpdate {
-                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
-                                .accessibilityLabel("Neues Image verfügbar")
+                            Button { pendingUpdate = container } label: {
+                                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(working || jobRunning)
+                            .accessibilityLabel("Neues Image verfügbar für \(container.name)")
                         }
                         Button { pendingRestart = container } label: {
                             Image(systemName: "arrow.clockwise")
