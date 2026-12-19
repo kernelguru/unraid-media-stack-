@@ -47,6 +47,8 @@ enum AgentAction: String, CaseIterable, Identifiable, Sendable {
 struct AgentJob: Decodable, Equatable, Sendable {
     var running: Bool
     var action: String?
+    /// Container bei action "update-ct" (ab API 3)
+    var target: String?
     /// Format "%Y-%m-%dT%H:%M:%S%z", z. B. 2026-12-18T22:33:04+0100
     var started: String?
     /// Exit-Code, nil solange der Lauf läuft oder es noch keinen gab; -1 = ohne Exit-Code beendet.
@@ -61,6 +63,12 @@ struct AgentJob: Decodable, Equatable, Sendable {
     }
 
     var succeeded: Bool? { running ? nil : rc.map { $0 == 0 } }
+
+    /// Anzeigename, z. B. "Full-Update" oder "Update radarr".
+    var title: String {
+        if action == "update-ct" { return "Update " + (target ?? "Container") }
+        return AgentAction.title(for: action)
+    }
 }
 
 struct AgentContainer: Decodable, Identifiable, Equatable, Sendable {
@@ -93,6 +101,8 @@ struct AgentInfo: Decodable, Equatable, Sendable {
     var update: Bool
     var job: AgentJob
     var authed: Bool
+    /// Ab API 3: einzelne Container per run "update-ct" aktualisieren.
+    var canUpdateContainers: Bool { (api ?? 0) >= 3 }
     /// Ab API 2: vorhandene Container, die POST /api/restart kennt.
     var containers: [AgentContainer]?
     var images: Images?

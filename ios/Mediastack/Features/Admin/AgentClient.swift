@@ -135,6 +135,13 @@ actor AgentClient {
         tailCache = nil
     }
 
+    /// Lädt das Image eines Containers neu und legt ihn bei einem neuen Image neu an
+    /// (Script-Lauf "update-ct", ab API 3). Wirft `.busy`, wenn schon ein Lauf läuft.
+    func updateContainer(_ name: String) async throws {
+        _ = try await authed("POST", "run", body: ["action": "update-ct", "container": name])
+        tailCache = nil
+    }
+
     /// Startet einen Container neu. Gibt true zurück, wenn sich der Agent selbst neu startet.
     @discardableResult
     func restart(container: String) async throws -> Bool {

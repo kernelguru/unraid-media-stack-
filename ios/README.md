@@ -15,7 +15,7 @@ Mindestversion: iOS 17.
 - **Einrichtung:** IP des Servers eingeben (oder `IP:Port` bzw. eine volle URL). Die App lädt `apps.json` und `status.json` vom Dashboard (Port 8090), zeigt die gefundenen Dienste und speichert erst nach Bestätigung.
 - **Schlüssel:** Die Keys aus `apps.json` werden ausschließlich in der Keychain gespeichert (`AfterFirstUnlockThisDeviceOnly`, kein iCloud-Backup). In UserDefaults liegen nur die Server-Adresse und die App-Liste ohne Keys.
 - **Status:** Welche Dienste online sind und ob der rclone-Mount läuft, aus `status.json`. Aktualisiert alle 30 Sekunden, *Ziehen zum Aktualisieren* lädt auch `apps.json` neu. Älter als 5 Minuten gilt wie im Web-Dashboard als veraltet.
-- **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container neu starten. Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
+- **Admin:** Anmeldung mit dem Admin-Login der Apps (`ADMIN_USER`/`ADMIN_PASS`, nur in der Keychain). Update, Full-Update, Doctor und Self-Update starten, das Protokoll live mitlesen und Container einzeln neu starten oder aktualisieren (Image laden, ab mediastack 4.9.0). Container-Liste und dauerhafte Anmeldung brauchen mediastack 4.8.0. Von unterwegs per Tailscale: auf dem Server `DASHBOARD_ALLOW_NETS="100.64.0.0/10"` setzen.
 - **Server trennen** (Menü oben rechts) löscht Adresse und alle Keys.
 
 Alles läuft nur im Heimnetz oder per VPN, wie der Stack selbst.

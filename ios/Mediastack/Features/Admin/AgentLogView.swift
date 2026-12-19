@@ -35,7 +35,7 @@ struct AgentLogView: View {
                 if followTail { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
-        .navigationTitle(AgentAction.title(for: job?.action))
+        .navigationTitle(job?.title ?? "Protokoll")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -45,7 +45,7 @@ struct AgentLogView: View {
                 if let job {
                     HStack(spacing: 6) {
                         JobBadge(job: job).controlSize(.small)
-                        Text(AgentAction.title(for: job.action)).font(.headline)
+                        Text(job.title).font(.headline)
                     }
                 }
             }
