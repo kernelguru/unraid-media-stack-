@@ -67,6 +67,7 @@ struct AgentJob: Decodable, Equatable, Sendable {
     /// Anzeigename, z. B. "Full-Update" oder "Update radarr".
     var title: String {
         if action == "update-ct" { return "Update " + (target ?? "Container") }
+        if action == "infinidysk-version" { return "InfiniDysk " + (target ?? "Version") }
         return AgentAction.title(for: action)
     }
 }
@@ -101,8 +102,12 @@ struct AgentInfo: Decodable, Equatable, Sendable {
     var update: Bool
     var job: AgentJob
     var authed: Bool
+    /// InfiniDysk-Hauptversion (1 oder 2) auf dem Server.
+    var nd_ver: Int?
     /// Ab API 3: einzelne Container per run "update-ct" aktualisieren.
     var canUpdateContainers: Bool { (api ?? 0) >= 3 }
+    /// Ab API 4: InfiniDysk-2.x-Version wählen (GET /api/infinidysk, run "infinidysk-version").
+    var canChooseInfinidysk: Bool { (api ?? 0) >= 4 && nd_ver == 2 }
     /// Ab API 2: vorhandene Container, die POST /api/restart kennt.
     var containers: [AgentContainer]?
     var images: Images?
@@ -133,4 +138,73 @@ enum AgentText {
         return ansi.stringByReplacingMatches(in: text, range: range, withTemplate: "")
             .replacingOccurrences(of: "\r", with: "")
     }
+}
+
+// MARK: InfiniDysk-Versionsauswahl (GET /api/infinidysk, ab API 4)
+
+/// Eine wählbare Version: Kanal (latest, nightly) oder Release-Tag.
+struct NDVersionOption: Decodable, Identifiable, Equatable, Sendable {
+    var tag: String
+    /// "channel", "release" oder "pre" (Vorabversion)
+    var kind: String
+    var digest: String?
+    /// Bei Kanälen: das Release mit demselben Image, z. B. latest -> v2.3.0
+    var resolves: String?
+    /// "ok" = lief stabil, "bad" = startete nicht (Rollback), nil = noch nie probiert
+    var status: String?
+    var tested: String?
+    var why: String?
+    var running: Bool
+    var stable: Bool
+
+    var id: String { tag }
+
+    var title: String {
+        switch tag {
+        case "latest": "latest" + (resolves.map { " (\($0))" } ?? "")
+        case "nightly": "nightly"
+        default: kind == "pre" ? "\(tag) (Vorabversion)" : tag
+        }
+    }
+
+    var subtitle: String {
+        switch tag {
+        case "latest": "Neuestes Release"
+        case "nightly": "Täglicher Build, kann wackeln"
+        default: kind == "pre" ? "Vorabversion" : "Release"
+        }
+    }
+
+    /// Vorab-/Nightly-Builds können die Datenbank umbauen.
+    var risky: Bool { tag == "nightly" || kind == "pre" }
+}
+
+struct NDHistoryEntry: Decodable, Identifiable, Equatable, Sendable {
+    var at: String
+    var tag: String
+    var version: String
+    var ok: Bool
+    var why: String?
+    var id: String { at + tag }
+}
+
+struct NDImageInfo: Decodable, Equatable, Sendable {
+    var version: String?
+    var digest: String?
+    var running: Bool?
+    var since: String?
+}
+
+struct NDVersions: Decodable, Equatable, Sendable {
+    var target: String?
+    var image_fixed: Bool?
+    var auto_update: Bool?
+    var platform: String?
+    var running: NDImageInfo?
+    var stable: NDImageInfo?
+    var history: [NDHistoryEntry]
+    var options: [NDVersionOption]
+    var checked: Double?
+    var error: String?
+    var job: AgentJob?
 }

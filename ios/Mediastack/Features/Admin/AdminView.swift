@@ -34,6 +34,17 @@ struct AdminView: View {
                 versionSection
                 jobSection
                 actionsSection
+                if info?.canChooseInfinidysk == true {
+                    Section {
+                        NavigationLink {
+                            InfinidyskVersionView()
+                        } label: {
+                            Label("InfiniDysk-Version", systemImage: "shippingbox")
+                        }
+                    } footer: {
+                        Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
+                    }
+                }
                 containersSection
             }
         }
