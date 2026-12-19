@@ -29,7 +29,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.10.1"
+SCRIPT_VERSION="4.10.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2520,7 +2520,8 @@ write_dashboard() {
        '.apps += [{name:"Whisparr", desc:"Adult", url:$u, ping:($u + "ping"), icon:$i, key:$k}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
-  if [[ $RCLONE_RC == true ]]; then
+  # Mit dem eingebauten Mount von InfiniDysk 2.x läuft kein rclone -> kein Eintrag
+  if [[ $RCLONE_RC == true ]] && ! nd_fuse; then
     jq --arg u "http://$SERVER_IP:$P_RCLONE_RC/" --arg i "$ICON/rclone.png" --arg usr "$RC_USER" --arg k "${RC_PASS:-}" \
        '.apps += [{name:"rclone RC", desc:"Remote Control", url:$u, ping:$u, icon:$i, user:$usr, key:$k, keyLabel:"Passwort"}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"

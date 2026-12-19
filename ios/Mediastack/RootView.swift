@@ -49,6 +49,9 @@ struct RootView: View {
         .onChange(of: serverStore.catalog, initial: true) { _, _ in
             monitor.updateServer(StreamServerApps(store: serverStore))
         }
+        .onChange(of: serverStore.status) { _, _ in
+            monitor.updateServer(StreamServerApps(store: serverStore))
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active:

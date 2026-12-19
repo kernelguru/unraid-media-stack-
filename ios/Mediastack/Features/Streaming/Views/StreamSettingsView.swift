@@ -153,13 +153,13 @@ struct StreamSettingsView: View {
                 LabeledContent("Adresse", value: r.url)
                 LabeledContent("Benutzer", value: r.user)
             } else {
-                Text("rclone Remote Control ist aus.").foregroundStyle(.secondary)
+                Text("rclone ist auf dem Server aus, daher auch hier.").foregroundStyle(.secondary)
             }
         } header: {
             Label("rclone", systemImage: "arrow.up.arrow.down.circle")
         } footer: {
             if apps?.rclone == nil {
-                Text("Im Script RCLONE_RC=true setzen (Einstellungen im Dashboard), dann erscheint „rclone RC“ in apps.json und die App zeigt Transfers und VFS-Cache.")
+                Text("Die App zeigt rclone nur, wenn es auf dem Server mit Remote Control läuft (RCLONE_RC=true, nicht beim eingebauten Mount von InfiniDysk 2.x).")
             }
         }
     }
