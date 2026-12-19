@@ -2,6 +2,14 @@
 
 SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.2.0 (Build 2), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
 
+**IPA-Source (AltStore, SideStore, Feather, ESign …):** Jeder Build auf main legt ein Release `ios-v<Version>-<Build>` mit der IPA und einer `source.json` an. In der Sideload-App einmal diese Source eintragen, neue Versionen erscheinen dann als Update:
+
+```
+https://github.com/kernelguru/unraid-media-stack-/releases/latest/download/source.json
+```
+
+Für ein neues Release `MARKETING_VERSION` bzw. `CURRENT_PROJECT_VERSION` im Xcode-Projekt hochzählen; eine schon veröffentlichte Version wird nicht noch einmal angelegt.
+
 ## Öffnen und starten
 
 1. `ios/Mediastack.xcodeproj` in Xcode 16 oder neuer öffnen.
