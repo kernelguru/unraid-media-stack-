@@ -101,6 +101,11 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := transport.RoundTrip(out)
 	if err != nil {
+		if r.Context().Err() != nil {
+			// Die App hat die Anfrage selbst abgebrochen (Ansicht gewechselt, Timeout)
+			logf("%s: von der App abgebrochen", r.URL.Host)
+			return
+		}
 		noteError(r.URL.Host, err)
 		status := http.StatusBadGateway
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -138,6 +143,10 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	remote, err := dial(ctx, "tcp", r.Host)
 	cancel()
 	if err != nil {
+		if r.Context().Err() != nil {
+			logf("%s: von der App abgebrochen", r.Host)
+			return
+		}
 		noteError(r.Host, err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

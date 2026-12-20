@@ -33,6 +33,10 @@ enum AppNetwork {
     static func configure(_ configuration: URLSessionConfiguration) {
         let p = proxyPort
         guard p > 0 else { return }
+        // Über NetBird dauert der erste Aufbau (Overlay-Start, Netzwechsel) einige Sekunden:
+        // kurze Timeouts der Ansichten würden sonst abbrechen ("context canceled").
+        configuration.timeoutIntervalForRequest = max(configuration.timeoutIntervalForRequest, 30)
+        configuration.timeoutIntervalForResource = max(configuration.timeoutIntervalForResource, 90)
         configuration.connectionProxyDictionary = [
             kCFNetworkProxiesHTTPEnable as String: true,
             kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
