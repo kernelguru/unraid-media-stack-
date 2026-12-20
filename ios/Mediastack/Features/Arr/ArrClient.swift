@@ -74,6 +74,8 @@ struct ArrClient {
         case .season(let seriesId, let season):
             return try await get("release", query: ["seriesId": String(seriesId), "seasonNumber": String(season)],
                                  timeout: 180)
+        case .episode(_, let episodeId, _):
+            return try await get("release", query: ["episodeId": String(episodeId)], timeout: 180)
         }
     }
 
@@ -98,6 +100,12 @@ struct ArrClient {
                                                       query: ["seriesId": String(seriesId), "includeEpisode": "true"])
             return items.filter {
                 ($0.seriesId == nil || $0.seriesId == seriesId) && $0.season == season
+            }
+        case .episode(let seriesId, let episodeId, _):
+            let items: [ArrQueueItem] = try await get("queue/details",
+                                                      query: ["seriesId": String(seriesId), "includeEpisode": "true"])
+            return items.filter {
+                ($0.seriesId == nil || $0.seriesId == seriesId) && $0.episodeID == episodeId
             }
         }
     }
@@ -197,6 +205,17 @@ struct ArrClient {
         return try decode(try await send("PUT", "series/\(id)", body: raw))
     }
 
+    /// Alle Folgen einer Serie, mit Datei-Infos (Qualität, Größe).
+    func episodes(seriesId: Int) async throws -> [ArrEpisode] {
+        try await get("episode", query: ["seriesId": String(seriesId), "includeEpisodeFile": "true"], timeout: 60)
+    }
+
+    /// Folgen gezielt überwachen oder nicht mehr überwachen.
+    func setEpisodesMonitored(_ ids: [Int], monitored: Bool) async throws {
+        guard !ids.isEmpty else { return }
+        _ = try await send("PUT", "episode/monitor", body: ["episodeIds": ids, "monitored": monitored])
+    }
+
     func deleteSeries(id: Int, deleteFiles: Bool) async throws {
         _ = try await send("DELETE", "series/\(id)",
                            query: ["deleteFiles": String(deleteFiles), "addImportListExclusion": "false"])
@@ -283,4 +302,5 @@ struct ArrClient {
 enum ArrSearchTarget: Hashable {
     case movie(id: Int)
     case season(seriesId: Int, season: Int)
+    case episode(seriesId: Int, episodeId: Int, season: Int)
 }
