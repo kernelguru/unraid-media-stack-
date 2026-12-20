@@ -66,6 +66,26 @@ struct NetBirdSettingsView: View {
                 }
             }
 
+            Section {
+                TextField("automatisch (aus den Routen)", text: $nb.homeDNS)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.numbersAndPunctuation)
+                    .font(.body.monospaced())
+                if !nb.learnedHosts.isEmpty {
+                    DisclosureGroup("Gemerkte Namen (\(nb.learnedHosts.count))") {
+                        ForEach(nb.learnedHosts, id: \.self) { line in
+                            Text(line).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        Button("Vergessen", role: .destructive) { nb.forgetLearnedHosts() }
+                    }
+                }
+            } header: {
+                Text("DNS im Heimnetz")
+            } footer: {
+                Text("Für Namen, die es nur zuhause gibt (z. B. emby.media.example.de über Traefik). Unterwegs fragt die App diesen DNS über NetBird, z. B. 192.168.178.1. Leer: die App probiert die Router-Adressen aus deinen Routen. Zuhause merkt sie sich Namen und IPs automatisch.")
+            }
+
             Section("Verbindung") {
                 switch nb.state {
                 case .running:
@@ -144,6 +164,21 @@ struct NetBirdSettingsView: View {
                 }
             }
 
+            if !nb.proxyErrors.isEmpty {
+                Section {
+                    ForEach(Array(nb.proxyErrors.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption2.monospaced()).textSelection(.enabled)
+                    }
+                    Button("Kopieren", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = nb.proxyErrors.joined(separator: "\n")
+                    }
+                } header: {
+                    Text("Fehlgeschlagene Verbindungen")
+                } footer: {
+                    Text("Ziele, die der eingebaute Proxy nicht erreicht hat (neueste oben).")
+                }
+            }
+
             Section {
                 Button("NetBird-Log anzeigen", systemImage: "doc.text.magnifyingglass") {
                     nb.loadGoLog()
@@ -180,7 +215,9 @@ struct NetBirdSettingsView: View {
         .onAppear {
             nb.loadDiagnostics()
             nb.refreshPeers()
+            nb.loadProxyErrors()
         }
+        .refreshable { nb.refreshPeers() }
         .confirmationDialog("NetBird-Daten zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Zurücksetzen", role: .destructive) { Task { await nb.resetData() } }
         } message: {

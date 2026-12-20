@@ -8,6 +8,7 @@ package nbkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -110,6 +111,7 @@ func NewNode(managementURL, setupKey, jwt, deviceName, dir string) (*Node, error
 	if err := SetupLogging(dir); err != nil {
 		return nil, fmt.Errorf("log: %w", err)
 	}
+	SetDataDir(dir)
 	opts := embed.Options{
 		DeviceName:    deviceName,
 		SetupKey:      setupKey,
@@ -117,8 +119,6 @@ func NewNode(managementURL, setupKey, jwt, deviceName, dir string) (*Node, error
 		ManagementURL: managementURL,
 		ConfigPath:    filepath.Join(dir, "netbird.json"),
 		LogLevel:      "info",
-		// Die App bietet selbst nichts an: eingehende Verbindungen sperren.
-		BlockInbound: true,
 	}
 	logMu.Lock()
 	if logFile != nil {
@@ -251,6 +251,8 @@ func ProbeDirect(address string, timeoutMs int) bool {
 var (
 	activeMu sync.Mutex
 	active   *Node
+	// activeSince: seit wann der Peer aktiv ist (Routen kommen erst kurz nach dem Start).
+	activeSince time.Time
 	// starting: Overlay startet gerade; Verbindungen ins Heimnetz warten darauf.
 	startingUntil time.Time
 	// routed: Netze, die NetBird-Peers als Subnetz-Route anbieten.
@@ -261,6 +263,7 @@ var (
 func SetActive(n *Node) {
 	activeMu.Lock()
 	active = n
+	activeSince = time.Now()
 	startingUntil = time.Time{}
 	activeMu.Unlock()
 	if n != nil {
@@ -364,26 +367,54 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 
 	ip, ipErr := netip.ParseAddr(host)
 	if ipErr != nil {
-		// Hostname: erst normal auflösen; Heimnetz-Namen (z. B. tower.local) gibt es
-		// unterwegs nicht, dann versucht es NetBird (Peer-Namen, NetBird-DNS).
-		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		addrs, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
-		cancel()
-		if err != nil || len(addrs) == 0 {
+		resolved, err := resolveHost(ctx, host)
+		var oe *overlayNameError
+		if errors.As(err, &oe) {
 			if n := overlayNode(ctx); n != nil {
-				logf("%s: nicht auflösbar, versuche NetBird", host)
-				return n.client.Dial(ctx, network, address)
+				c, derr := overlayDial(ctx, n, network, address)
+				if derr == nil {
+					return c, nil
+				}
+				return nil, fmt.Errorf("%v; NetBird-DNS: %v", oe, derr)
 			}
-			return direct.DialContext(ctx, network, address)
 		}
-		ip = addrs[0]
+		if err != nil {
+			return nil, err
+		}
+		ip = resolved
 	}
 	if isPrivate(ip) {
 		if n := overlayNode(ctx); n != nil {
-			return n.client.Dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			return overlayDial(ctx, n, network, net.JoinHostPort(ip.Unmap().String(), port))
 		}
 	}
 	return direct.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+}
+
+// overlayDial verbindet über NetBird. Direkt nach dem Start fehlen oft noch Routen
+// oder die Verbindung zum Routing-Peer: dann bis zu 20 s lang wiederholen.
+func overlayDial(ctx context.Context, n *Node, network, address string) (net.Conn, error) {
+	for attempt := 1; ; attempt++ {
+		c, err := n.client.Dial(ctx, network, address)
+		if err == nil {
+			if attempt > 1 {
+				logf("%s: verbunden nach %d Versuchen", address, attempt)
+			}
+			return c, nil
+		}
+		activeMu.Lock()
+		young := active == n && time.Since(activeSince) < 20*time.Second
+		activeMu.Unlock()
+		if !young || ctx.Err() != nil {
+			return nil, fmt.Errorf("über NetBird: %w", err)
+		}
+		n.RefreshRoutes()
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("über NetBird: %w", err)
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // MARK: Lokaler HTTP-Proxy

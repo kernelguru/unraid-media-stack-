@@ -43,6 +43,23 @@ enum AppNetwork {
         ]
     }
 
+    /// Letzter Fehler des NetBird-Proxys (setzt NetBirdManager).
+    nonisolated(unsafe) static var lastProxyError: () -> String = { "" }
+
+    /// Verständlicher Text für Fehler, die vom NetBird-Proxy kommen (CFNetwork 306/310/311:
+    /// der Proxy hat das Ziel nicht erreicht). nil, wenn der Fehler nichts mit dem Proxy zu tun hat.
+    static func proxyErrorText(_ error: Error) -> String? {
+        guard proxyPort > 0 else { return nil }
+        let ns = error as NSError
+        let codes = [306, 310, 311]
+        let isProxy = (ns.domain == kCFErrorDomainCFNetwork as String && codes.contains(ns.code))
+            || ((ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { $0.domain == kCFErrorDomainCFNetwork as String && codes.contains($0.code) } ?? false)
+        guard isProxy else { return nil }
+        let detail = lastProxyError()
+        return "Über NetBird nicht erreichbar" + (detail.isEmpty ? "." : ": \(detail)")
+            + " Details unter Status → NetBird."
+    }
+
     /// Ersatz für `URLSession.shared`.
     static var shared: URLSession {
         session(named: "shared") { .default }
