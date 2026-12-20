@@ -24,7 +24,7 @@ enum SeerrError: LocalizedError {
 struct SeerrClient {
     let endpoint: ServiceEndpoint
     var language = "de"
-    var session: URLSession = .shared
+    var session: URLSession = AppNetwork.shared
 
     // MARK: Entdecken
 

@@ -4,7 +4,7 @@ import SwiftUI
 struct LibraryScanClient {
     let endpoint: ServiceEndpoint
     let isEmby: Bool
-    var session: URLSession = .shared
+    var session: URLSession = AppNetwork.shared
 
     struct Library: Decodable, Identifiable, Hashable {
         let name: String

@@ -27,13 +27,31 @@ enum MonitorError: LocalizedError {
 /// One URLSession per server configuration. Optionally accepts self-signed certificates.
 final class HTTPClient: NSObject, URLSessionDelegate, @unchecked Sendable {
     private let allowInsecure: Bool
-    private(set) var session: URLSession!
+    private let timeout: TimeInterval
+    private let lock = NSLock()
+    private var _session: URLSession!
+    /// NetBird-Proxy-Port, mit dem die Session gebaut wurde (siehe AppNetwork).
+    private var builtForProxy = 0
     /// Last failed web UI login; avoids hammering the server's login rate limit.
     var lastLoginFailure: Date?
 
+    /// Wird neu gebaut, wenn NetBird ein- oder ausgeschaltet wurde; Cookies bleiben erhalten.
+    var session: URLSession {
+        lock.lock(); defer { lock.unlock() }
+        if _session == nil || builtForProxy != AppNetwork.proxyPort {
+            makeSession(cookies: _session?.configuration.httpCookieStorage)
+        }
+        return _session
+    }
+
     init(allowInsecure: Bool, timeout: TimeInterval = 10) {
         self.allowInsecure = allowInsecure
+        self.timeout = timeout
         super.init()
+        makeSession(cookies: nil)
+    }
+
+    private func makeSession(cookies: HTTPCookieStorage?) {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeout
         cfg.timeoutIntervalForResource = timeout * 3
@@ -41,11 +59,15 @@ final class HTTPClient: NSObject, URLSessionDelegate, @unchecked Sendable {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.httpShouldSetCookies = true
         cfg.httpCookieAcceptPolicy = .always
-        session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        if let cookies { cfg.httpCookieStorage = cookies }
+        builtForProxy = AppNetwork.proxyPort
+        AppNetwork.configure(cfg)
+        _session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }
 
     func invalidate() {
-        session.invalidateAndCancel()
+        lock.lock(); defer { lock.unlock() }
+        _session?.invalidateAndCancel()
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

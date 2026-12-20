@@ -43,14 +43,16 @@ actor AgentClient {
     static let tokenAccount = "agent.token"
 
     let baseURL: URL
-    private let session: URLSession
+    /// nil = AppNetwork.shared (folgt dem NetBird-Proxy, auch wenn er später eingeschaltet wird)
+    private let customSession: URLSession?
+    private var session: URLSession { customSession ?? AppNetwork.shared }
     private var token: String?
     /// Merkt sich das Ende des Protokolls für tailLog, damit nicht jedes Mal alles geladen wird.
     private var tailCache: (offset: Int, lines: [String], started: String?)?
 
-    init(baseURL: URL, session: URLSession = .shared) {
+    init(baseURL: URL, session: URLSession? = nil) {
         self.baseURL = baseURL
-        self.session = session
+        self.customSession = session
         self.token = KeychainStore.get(Self.tokenAccount)
     }
 

@@ -31,7 +31,7 @@ enum DashboardError: LocalizedError {
 /// Lädt apps.json und status.json vom Dashboard (beides ohne Login).
 struct DashboardClient {
     var config: ServerConfig
-    var session: URLSession = .shared
+    var session: URLSession = AppNetwork.shared
 
     struct CatalogResult {
         var catalog: AppCatalog

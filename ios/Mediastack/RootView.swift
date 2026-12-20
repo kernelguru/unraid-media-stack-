@@ -58,16 +58,20 @@ struct RootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active:
+                NetBirdManager.shared.prepareForeground()
+                Task { await NetBirdManager.shared.evaluate() }
                 monitor.updateServer(StreamServerApps(store: serverStore))
                 if serverStore.config != nil { monitor.start() }
             case .background:
                 monitor.stop()
+                Task { await NetBirdManager.shared.enterBackground() }
             default:
                 break
             }
         }
         .onChange(of: serverStore.config == nil) { _, disconnected in
             if disconnected { monitor.stop() } else if scenePhase == .active { monitor.start() }
+            if !disconnected { Task { await NetBirdManager.shared.evaluate() } }
         }
     }
 }
