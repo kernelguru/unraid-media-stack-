@@ -41,6 +41,12 @@ struct SetupView: View {
                 .disabled(isLoading || ServerConfig(userInput: input) == nil)
             }
 
+            Section {
+                NetBirdRow()
+            } footer: {
+                Text("Nicht zuhause? Mit NetBird erreicht die App den Server über eine Subnetz-Route ins Heimnetz, ohne VPN-App.")
+            }
+
             if let error {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle.fill")

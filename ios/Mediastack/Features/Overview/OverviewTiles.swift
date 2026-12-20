@@ -145,7 +145,7 @@ private struct StreamRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            AsyncImage(url: session.imageURL) { image in
+            NetImage(url: session.imageURL) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Image(systemName: session.itemType == "Episode" ? "tv" : "film")

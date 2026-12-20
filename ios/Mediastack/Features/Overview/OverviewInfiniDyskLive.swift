@@ -83,12 +83,14 @@ enum InfiniDyskLiveError: LocalizedError {
 
 // MARK: - Client
 
-private let liveSession: URLSession = {
-    let c = URLSessionConfiguration.ephemeral
-    c.timeoutIntervalForRequest = 5
-    c.requestCachePolicy = .reloadIgnoringLocalCacheData
-    return URLSession(configuration: c)
-}()
+private var liveSession: URLSession {
+    AppNetwork.session(named: "liveSession") {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 5
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return c
+    }
+}
 
 struct InfiniDyskLiveClient: Sendable {
     var endpoint: OverviewEndpoint

@@ -39,7 +39,7 @@ enum ArrError: LocalizedError {
 struct ArrClient {
     let endpoint: ServiceEndpoint
     let kind: ArrKind
-    var session: URLSession = .shared
+    var session: URLSession = AppNetwork.shared
 
     var name: String { kind.displayName }
 

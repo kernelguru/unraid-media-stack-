@@ -15,12 +15,14 @@ enum OverviewServiceError: LocalizedError {
     }
 }
 
-private let overviewSession: URLSession = {
-    let c = URLSessionConfiguration.ephemeral
-    c.timeoutIntervalForRequest = 8
-    c.requestCachePolicy = .reloadIgnoringLocalCacheData
-    return URLSession(configuration: c)
-}()
+private var overviewSession: URLSession {
+    AppNetwork.session(named: "overviewSession") {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 8
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return c
+    }
+}
 
 private func fetch(_ request: URLRequest) async throws -> Data {
     let (data, response) = try await overviewSession.data(for: request)

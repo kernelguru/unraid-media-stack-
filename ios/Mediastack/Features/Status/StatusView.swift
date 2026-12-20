@@ -33,6 +33,12 @@ struct StatusView: View {
                 }
             }
 
+            Section {
+                NetBirdRow()
+            } footer: {
+                Text("Von unterwegs ohne VPN-App: eingebauter NetBird-Client mit Subnetz-Routen ins Heimnetz.")
+            }
+
             if let catalog = serverStore.catalog, let host = serverStore.config?.host {
                 Section {
                     LabeledContent("Server", value: host)
@@ -119,7 +125,7 @@ struct AppRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AsyncImage(url: app.icon) { image in
+            NetImage(url: app.icon) { image in
                 image.resizable().scaledToFit()
             } placeholder: {
                 Image(systemName: "app.dashed").foregroundStyle(.secondary)

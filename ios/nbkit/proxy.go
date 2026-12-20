@@ -1,0 +1,152 @@
+package nbkit
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+var transport = &http.Transport{
+	DialContext:           dial,
+	Proxy:                 nil,
+	MaxIdleConnsPerHost:   8,
+	IdleConnTimeout:       60 * time.Second,
+	ResponseHeaderTimeout: 0,
+	ExpectContinueTimeout: time.Second,
+	// Antworten unverändert durchreichen (URLSession entpackt selbst).
+	DisableCompression: true,
+}
+
+var hopHeaders = []string{
+	"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+func serveProxy(l net.Listener) {
+	srv := &http.Server{
+		Handler:           http.HandlerFunc(handle),
+		ReadHeaderTimeout: 30 * time.Second,
+	}
+	for {
+		err := srv.Serve(l)
+		// iOS kann den Socket einer pausierten App schließen: am selben Port neu öffnen,
+		// damit die URLSessions der App ihren Proxy behalten.
+		addr := l.Addr().String()
+		logf("Proxy beendet (%v), öffne %s neu", err, addr)
+		for {
+			time.Sleep(500 * time.Millisecond)
+			nl, lerr := net.Listen("tcp", addr)
+			if lerr == nil {
+				l = nl
+				break
+			}
+		}
+	}
+}
+
+func handle(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodConnect {
+		handleConnect(w, r)
+		return
+	}
+	if !r.URL.IsAbs() {
+		http.Error(w, "nur Proxy-Anfragen", http.StatusBadRequest)
+		return
+	}
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	removeHop(out.Header)
+	if r.ContentLength == 0 {
+		out.Body = nil
+	}
+	resp, err := transport.RoundTrip(out)
+	if err != nil {
+		logf("%s %s: %v", r.Method, r.URL.Host, err)
+		status := http.StatusBadGateway
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	defer resp.Body.Close()
+	removeHop(resp.Header)
+	for k, v := range resp.Header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(resp.StatusCode)
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			return
+		}
+	}
+}
+
+func handleConnect(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	remote, err := dial(ctx, "tcp", r.Host)
+	cancel()
+	if err != nil {
+		logf("CONNECT %s: %v", r.Host, err)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		remote.Close()
+		http.Error(w, "kein Hijack", http.StatusInternalServerError)
+		return
+	}
+	local, rw, err := hj.Hijack()
+	if err != nil {
+		remote.Close()
+		return
+	}
+	_, _ = local.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	// Schon gepufferte Bytes des Clients zuerst weitergeben.
+	if n := rw.Reader.Buffered(); n > 0 {
+		b, _ := rw.Reader.Peek(n)
+		_, _ = remote.Write(b)
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(remote, local); closeWrite(remote); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(local, remote); closeWrite(local); done <- struct{}{} }()
+	<-done
+	<-done
+	local.Close()
+	remote.Close()
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
+}
+
+func removeHop(h http.Header) {
+	if c := h.Get("Connection"); c != "" {
+		for _, f := range strings.Split(c, ",") {
+			h.Del(strings.TrimSpace(f))
+		}
+	}
+	for _, k := range hopHeaders {
+		h.Del(k)
+	}
+}
