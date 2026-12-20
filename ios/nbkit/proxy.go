@@ -3,10 +3,12 @@ package nbkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +26,40 @@ var transport = &http.Transport{
 var hopHeaders = []string{
 	"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+var (
+	errMu   sync.Mutex
+	errList []string
+)
+
+// noteError merkt sich einen fehlgeschlagenen Verbindungsaufbau (für die App-Anzeige).
+func noteError(target string, err error) {
+	line := fmt.Sprintf("%s %s: %v", time.Now().Format("15:04:05"), target, err)
+	logf("%s", line)
+	errMu.Lock()
+	errList = append(errList, line)
+	if len(errList) > 20 {
+		errList = errList[len(errList)-20:]
+	}
+	errMu.Unlock()
+}
+
+// ProxyErrors liefert die letzten fehlgeschlagenen Verbindungen (neueste zuletzt).
+func ProxyErrors() string {
+	errMu.Lock()
+	defer errMu.Unlock()
+	return strings.Join(errList, "\n")
+}
+
+// LastProxyError liefert den letzten Fehler (leer, wenn keiner).
+func LastProxyError() string {
+	errMu.Lock()
+	defer errMu.Unlock()
+	if len(errList) == 0 {
+		return ""
+	}
+	return errList[len(errList)-1]
 }
 
 func serveProxy(l net.Listener) {
@@ -65,7 +101,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := transport.RoundTrip(out)
 	if err != nil {
-		logf("%s %s: %v", r.Method, r.URL.Host, err)
+		noteError(r.URL.Host, err)
 		status := http.StatusBadGateway
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
@@ -102,7 +138,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	remote, err := dial(ctx, "tcp", r.Host)
 	cancel()
 	if err != nil {
-		logf("CONNECT %s: %v", r.Host, err)
+		noteError(r.Host, err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

@@ -144,6 +144,21 @@ struct NetBirdSettingsView: View {
                 }
             }
 
+            if !nb.proxyErrors.isEmpty {
+                Section {
+                    ForEach(Array(nb.proxyErrors.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption2.monospaced()).textSelection(.enabled)
+                    }
+                    Button("Kopieren", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = nb.proxyErrors.joined(separator: "\n")
+                    }
+                } header: {
+                    Text("Fehlgeschlagene Verbindungen")
+                } footer: {
+                    Text("Ziele, die der eingebaute Proxy nicht erreicht hat (neueste oben).")
+                }
+            }
+
             Section {
                 Button("NetBird-Log anzeigen", systemImage: "doc.text.magnifyingglass") {
                     nb.loadGoLog()
@@ -181,6 +196,7 @@ struct NetBirdSettingsView: View {
             nb.loadDiagnostics()
             nb.refreshPeers()
         }
+        .refreshable { nb.refreshPeers() }
         .confirmationDialog("NetBird-Daten zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Zurücksetzen", role: .destructive) { Task { await nb.resetData() } }
         } message: {

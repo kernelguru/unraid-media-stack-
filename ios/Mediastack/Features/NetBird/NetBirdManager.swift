@@ -110,6 +110,7 @@ final class NetBirdManager {
             log = text.split(separator: "\n").suffix(150).map(String.init)
         }
         loadDiagnostics()
+        AppNetwork.lastProxyError = { NbkitLastProxyError() }
     }
 
     var isEnabled: Bool { mode != .off }
@@ -319,6 +320,7 @@ final class NetBirdManager {
     }
 
     func refreshPeers() {
+        loadProxyErrors()
         guard let node else { return }
         node.refreshRoutes()
         let json = node.statusJSON(nil)
@@ -431,6 +433,13 @@ final class NetBirdManager {
     func clearCrash() {
         NbkitClearCrash(Self.directory.path)
         lastCrash = ""
+    }
+
+    /// Letzte fehlgeschlagene Verbindungen über den Proxy.
+    private(set) var proxyErrors: [String] = []
+
+    func loadProxyErrors() {
+        proxyErrors = NbkitProxyErrors().split(separator: "\n").map(String.init).reversed()
     }
 
     func loadGoLog() {

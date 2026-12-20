@@ -11,6 +11,8 @@ enum DashboardError: LocalizedError {
             return "Der Server antwortet mit HTTP \(code) für \(url.lastPathComponent)."
         case let .decoding(file, error):
             return "\(file) hat ein unerwartetes Format (\(error.localizedDescription))."
+        case let .network(error) where AppNetwork.proxyErrorText(error) != nil:
+            return AppNetwork.proxyErrorText(error)
         case let .network(error as URLError):
             switch error.code {
             case .cannotConnectToHost, .cannotFindHost, .timedOut:
