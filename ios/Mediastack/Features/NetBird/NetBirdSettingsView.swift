@@ -66,6 +66,26 @@ struct NetBirdSettingsView: View {
                 }
             }
 
+            Section {
+                TextField("automatisch (aus den Routen)", text: $nb.homeDNS)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.numbersAndPunctuation)
+                    .font(.body.monospaced())
+                if !nb.learnedHosts.isEmpty {
+                    DisclosureGroup("Gemerkte Namen (\(nb.learnedHosts.count))") {
+                        ForEach(nb.learnedHosts, id: \.self) { line in
+                            Text(line).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        Button("Vergessen", role: .destructive) { nb.forgetLearnedHosts() }
+                    }
+                }
+            } header: {
+                Text("DNS im Heimnetz")
+            } footer: {
+                Text("Für Namen, die es nur zuhause gibt (z. B. emby.media.example.de über Traefik). Unterwegs fragt die App diesen DNS über NetBird, z. B. 192.168.178.1. Leer: die App probiert die Router-Adressen aus deinen Routen. Zuhause merkt sie sich Namen und IPs automatisch.")
+            }
+
             Section("Verbindung") {
                 switch nb.state {
                 case .running:
@@ -195,6 +215,7 @@ struct NetBirdSettingsView: View {
         .onAppear {
             nb.loadDiagnostics()
             nb.refreshPeers()
+            nb.loadProxyErrors()
         }
         .refreshable { nb.refreshPeers() }
         .confirmationDialog("NetBird-Daten zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {

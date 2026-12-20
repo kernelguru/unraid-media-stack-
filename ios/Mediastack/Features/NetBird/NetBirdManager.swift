@@ -64,6 +64,18 @@ final class NetBirdManager {
         didSet { UserDefaults.standard.set(managementURL, forKey: "netbird.managementURL") }
     }
 
+    /// DNS-Server im Heimnetz (z. B. die Fritzbox), für Namen wie Traefik-Subdomains,
+    /// die nur zuhause auflösbar sind. Leer = aus den Routen raten.
+    var homeDNS: String = UserDefaults.standard.string(forKey: "netbird.homeDNS") ?? "" {
+        didSet {
+            UserDefaults.standard.set(homeDNS, forKey: "netbird.homeDNS")
+            NbkitSetHomeDNS(homeDNS)
+        }
+    }
+
+    /// Namen, die die App zuhause gelernt hat ("name ip").
+    private(set) var learnedHosts: [String] = []
+
     /// Setup-Key nur für die erste Anmeldung; liegt in der Keychain.
     var setupKey: String = KeychainStore.get(NetBirdManager.setupKeyAccount) ?? "" {
         didSet { KeychainStore.set(setupKey.trimmed, for: Self.setupKeyAccount) }
@@ -126,6 +138,8 @@ final class NetBirdManager {
     /// Proxy einmal starten; danach bleibt er bis zum App-Ende (ohne Overlay leitet er direkt).
     private func startProxy() {
         guard AppNetwork.proxyPort == 0 else { return }
+        NbkitSetDataDir(Self.directory.path)
+        NbkitSetHomeDNS(homeDNS)
         var port = 0
         var err: NSError?
         if NbkitStartProxy(&port, &err), port > 0 {
@@ -440,6 +454,12 @@ final class NetBirdManager {
 
     func loadProxyErrors() {
         proxyErrors = NbkitProxyErrors().split(separator: "\n").map(String.init).reversed()
+        learnedHosts = NbkitLearnedHosts().split(separator: "\n").map(String.init).sorted()
+    }
+
+    func forgetLearnedHosts() {
+        NbkitForgetHosts()
+        learnedHosts = []
     }
 
     func loadGoLog() {

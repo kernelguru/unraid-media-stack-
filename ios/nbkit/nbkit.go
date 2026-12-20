@@ -8,6 +8,7 @@ package nbkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -110,6 +111,7 @@ func NewNode(managementURL, setupKey, jwt, deviceName, dir string) (*Node, error
 	if err := SetupLogging(dir); err != nil {
 		return nil, fmt.Errorf("log: %w", err)
 	}
+	SetDataDir(dir)
 	opts := embed.Options{
 		DeviceName:    deviceName,
 		SetupKey:      setupKey,
@@ -365,19 +367,21 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 
 	ip, ipErr := netip.ParseAddr(host)
 	if ipErr != nil {
-		// Hostname: erst normal auflösen; Heimnetz-Namen (z. B. tower.local) gibt es
-		// unterwegs nicht, dann versucht es NetBird (Peer-Namen, NetBird-DNS).
-		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		addrs, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
-		cancel()
-		if err != nil || len(addrs) == 0 {
+		resolved, err := resolveHost(ctx, host)
+		var oe *overlayNameError
+		if errors.As(err, &oe) {
 			if n := overlayNode(ctx); n != nil {
-				logf("%s: nicht auflösbar, versuche NetBird", host)
-				return overlayDial(ctx, n, network, address)
+				c, derr := overlayDial(ctx, n, network, address)
+				if derr == nil {
+					return c, nil
+				}
+				return nil, fmt.Errorf("%v; NetBird-DNS: %v", oe, derr)
 			}
-			return direct.DialContext(ctx, network, address)
 		}
-		ip = addrs[0]
+		if err != nil {
+			return nil, err
+		}
+		ip = resolved
 	}
 	if isPrivate(ip) {
 		if n := overlayNode(ctx); n != nil {
