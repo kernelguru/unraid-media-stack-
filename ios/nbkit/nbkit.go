@@ -120,6 +120,16 @@ func NewNode(managementURL, setupKey, jwt, deviceName, dir string) (*Node, error
 		ConfigPath:    filepath.Join(dir, "netbird.json"),
 		LogLevel:      "info",
 	}
+	// Schon registriert (weder Setup-Key noch Login): mit dem gespeicherten
+	// WireGuard-Schlüssel anmelden. embed verlangt sonst einen Setup-Key oder ein
+	// Token und würde den Peer neu registrieren.
+	if setupKey == "" && jwt == "" {
+		key, err := storedPrivateKey(opts.ConfigPath)
+		if err != nil {
+			return nil, fmt.Errorf("peer not registered yet, login required: %w", err)
+		}
+		opts.PrivateKey = key
+	}
 	logMu.Lock()
 	if logFile != nil {
 		opts.LogOutput = logFile
@@ -130,6 +140,28 @@ func NewNode(managementURL, setupKey, jwt, deviceName, dir string) (*Node, error
 		return nil, fmt.Errorf("netbird: %w", err)
 	}
 	return &Node{client: c}, nil
+}
+
+// storedPrivateKey liest den WireGuard-Schlüssel aus der Peer-Konfiguration.
+func storedPrivateKey(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var cfg struct{ PrivateKey string }
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return "", err
+	}
+	if cfg.PrivateKey == "" {
+		return "", fmt.Errorf("kein Schlüssel in %s", filepath.Base(path))
+	}
+	return cfg.PrivateKey, nil
+}
+
+// HasStoredPeer meldet, ob in dir schon eine Peer-Konfiguration mit Schlüssel liegt.
+func HasStoredPeer(dir string) bool {
+	_, err := storedPrivateKey(filepath.Join(dir, "netbird.json"))
+	return err == nil
 }
 
 // Start verbindet mit dem Management-Server und baut das Overlay auf.

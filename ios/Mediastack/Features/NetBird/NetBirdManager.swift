@@ -220,7 +220,8 @@ final class NetBirdManager {
         NbkitSetStarting(Self.startWaitSeconds)
         defer { startingSince = nil }
         do {
-            if peerRegistered {
+            // Gespeicherter Peer-Schlüssel: anmelden ohne Setup-Key und ohne Browser
+            if peerRegistered || NbkitHasStoredPeer(Self.directory.path) {
                 do {
                     try await launch(setupKey: "", jwt: "")
                 } catch let error where Self.needsLogin(error) {
