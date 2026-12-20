@@ -220,24 +220,15 @@ final class NetBirdManager {
         NbkitSetStarting(Self.startWaitSeconds)
         defer { startingSince = nil }
         do {
-            let key = setupKey.trimmed
-            if peerRegistered || !key.isEmpty {
+            if peerRegistered {
                 do {
-                    try await launch(setupKey: peerRegistered ? "" : key, jwt: "")
+                    try await launch(setupKey: "", jwt: "")
                 } catch let error where Self.needsLogin(error) {
-                    note("Peer braucht eine neue Anmeldung …")
-                    if !key.isEmpty {
-                        try await launch(setupKey: key, jwt: "")
-                    } else {
-                        let jwt = try await obtainToken()
-                        startingSince = .now
-                        try await launch(setupKey: "", jwt: jwt)
-                    }
+                    note("NetBird lehnt den Peer ab (\(Self.describe(error))), melde neu an …")
+                    try await register()
                 }
             } else {
-                let jwt = try await obtainToken()
-                startingSince = .now
-                try await launch(setupKey: "", jwt: jwt)
+                try await register()
             }
             peerRegistered = true
             state = .running
@@ -255,6 +246,24 @@ final class NetBirdManager {
             note("Fehler: \(text)")
             loadDiagnostics()
         }
+    }
+
+    /// Neue Anmeldung: mit Setup-Key, und wenn der ungültig oder verbraucht ist
+    /// (Einmal-Key), mit dem NetBird-Login im Browser.
+    private func register() async throws {
+        let key = setupKey.trimmed
+        if !key.isEmpty {
+            do {
+                try await launch(setupKey: key, jwt: "")
+                return
+            } catch let error where error.localizedDescription.lowercased().contains("setup key") {
+                note("Setup-Key ungültig oder schon verbraucht, Login im Browser …")
+                setupKey = ""
+            }
+        }
+        let jwt = try await obtainToken()
+        startingSince = .now
+        try await launch(setupKey: "", jwt: jwt)
     }
 
     private func launch(setupKey: String, jwt: String) async throws {

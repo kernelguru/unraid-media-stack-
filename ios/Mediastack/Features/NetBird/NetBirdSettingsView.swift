@@ -50,17 +50,15 @@ struct NetBirdSettingsView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(.body.monospaced())
-                if !nb.peerRegistered {
-                    SecureField("Setup-Key (optional)", text: $nb.setupKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.body.monospaced())
-                }
+                SecureField("Setup-Key (optional)", text: $nb.setupKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.body.monospaced())
             } header: {
                 Text("NetBird-Konto")
             } footer: {
                 if nb.peerRegistered {
-                    Text("Dieses Gerät ist als Peer „mediastack-\(NetBirdManager.deviceSlug)“ angemeldet.")
+                    Text("Dieses Gerät ist als Peer „mediastack-\(NetBirdManager.deviceSlug)“ angemeldet. Der Setup-Key wird nur gebraucht, wenn NetBird den Peer neu anmelden muss; ist er verbraucht, kommt der Login im Browser.")
                 } else {
                     Text("Management-URL ohne Pfad (selbst gehostet oder api.netbird.io). Mit Setup-Key meldet sich die App ohne Browser an, sonst öffnet sich beim ersten Start der NetBird-Login.")
                 }
