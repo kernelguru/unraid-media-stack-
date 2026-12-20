@@ -23,6 +23,13 @@ struct ArrManualSearch: Identifiable {
             Target(label: $0 == 0 ? "Specials" : "Staffel \($0)", target: .season(seriesId: seriesId, season: $0))
         })
     }
+
+    static func episode(_ client: ArrClient, title: String, seriesId: Int, episode: ArrEpisode) -> ArrManualSearch {
+        ArrManualSearch(client: client, title: "\(title) \(episode.fullCode)", targets: [
+            Target(label: episode.fullCode,
+                   target: .episode(seriesId: seriesId, episodeId: episode.id, season: episode.seasonNumber))
+        ])
+    }
 }
 
 /// In-App-Fenster mit den Treffern der manuellen Suche. Ein Tipp auf einen Treffer

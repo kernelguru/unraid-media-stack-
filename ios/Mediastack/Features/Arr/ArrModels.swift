@@ -128,20 +128,66 @@ struct ArrSeries: Codable, Hashable, Identifiable {
     }
 }
 
+struct ArrEpisodeFile: Codable, Hashable {
+    let size: Int64?
+    let quality: ArrQuality?
+}
+
+/// Eine Folge aus Sonarr (GET /api/v3/episode?seriesId=…).
+struct ArrEpisode: Codable, Hashable, Identifiable {
+    let id: Int
+    let seriesId: Int?
+    let seasonNumber: Int
+    let episodeNumber: Int
+    let title: String?
+    let airDateUtc: String?
+    let hasFile: Bool?
+    let monitored: Bool
+    let episodeFile: ArrEpisodeFile?
+
+    /// "E03" bzw. "S01E03".
+    var code: String { String(format: "E%02d", episodeNumber) }
+    var fullCode: String { String(format: "S%02dE%02d", seasonNumber, episodeNumber) }
+
+    var airDate: Date? {
+        guard let raw = airDateUtc else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
+    }
+
+    var isAvailable: Bool { hasFile ?? (episodeFile != nil) }
+
+    /// Noch nicht ausgestrahlt (oder ohne Datum).
+    var isUpcoming: Bool { airDate.map { $0 > Date() } ?? true }
+
+    /// Lieber eine Kopie mit neuem Überwachungsstatus als ein var-Feld.
+    func with(monitored: Bool) -> ArrEpisode {
+        ArrEpisode(id: id, seriesId: seriesId, seasonNumber: seasonNumber, episodeNumber: episodeNumber,
+                   title: title, airDateUtc: airDateUtc, hasFile: hasFile, monitored: monitored,
+                   episodeFile: episodeFile)
+    }
+}
+
 /// Eintrag der Download-Warteschlange (nur die Felder, die wir zum Ersetzen brauchen).
 struct ArrQueueItem: Decodable, Hashable, Identifiable {
     let id: Int
     let movieId: Int?
     let seriesId: Int?
     let seasonNumber: Int?
+    let episodeId: Int?
     let episode: Episode?
     let title: String?
 
     struct Episode: Decodable, Hashable {
+        let id: Int?
         let seasonNumber: Int?
     }
 
     var season: Int? { seasonNumber ?? episode?.seasonNumber }
+    var episodeID: Int? { episodeId ?? episode?.id }
 }
 
 /// Ein Treffer der manuellen Suche.
