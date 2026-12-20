@@ -64,6 +64,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             > build.log 2>&1; then
             grep -E "error:" build.log | sort -u || tail -50 build.log
+            # Linker-Fehler stehen ohne "error:" davor
+            grep -E -A25 "^(Undefined symbols|ld: )" build.log | head -80 || true
             exit 1
           fi
           grep -E "\*\* BUILD" build.log
