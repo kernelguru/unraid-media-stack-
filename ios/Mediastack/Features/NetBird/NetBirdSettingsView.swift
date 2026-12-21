@@ -163,7 +163,35 @@ struct NetBirdSettingsView: View {
                     }
                 }
 
-                if !nb.proxyErrors.isEmpty {
+                if nb.isEnabled {
+                Section {
+                    LabeledContent("Proxy", value: nb.proxyPortText).font(.body.monospaced())
+                    LabeledContent("Zustand") {
+                        Text(nb.proxyHealthy ? (nb.usingProxy ? "antwortet" : "antwortet, App verbindet direkt") : "antwortet nicht")
+                            .foregroundStyle(nb.proxyHealthy ? .green : .red)
+                    }
+                    LabeledContent("Neu geöffnet", value: "\(nb.proxyRestartCount)×")
+                    LabeledContent("Weg ins Heimnetz", value: nb.isRunning ? "NetBird" : (nb.state == .starting ? "NetBird startet" : "direkt"))
+                    Button("Proxy prüfen", systemImage: "stethoscope") {
+                        nb.ensureProxy()
+                        nb.refreshPeers()
+                    }
+                    ForEach(nb.proxyRoutes) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.target).font(.caption.monospaced())
+                            Text(item.info).font(.caption2.monospaced())
+                                .foregroundStyle(item.info.contains("Fehler") ? .red : .secondary)
+                        }
+                        .textSelection(.enabled)
+                    }
+                } header: {
+                    Text("Verbindungswege")
+                } footer: {
+                    Text("Welcher Weg (direkt oder NetBird) zuletzt für welches Ziel genommen wurde.")
+                }
+            }
+
+            if !nb.proxyErrors.isEmpty {
                     Section {
                         ForEach(Array(nb.proxyErrors.enumerated()), id: \.offset) { _, line in
                             Text(line).font(.caption2.monospaced()).textSelection(.enabled)

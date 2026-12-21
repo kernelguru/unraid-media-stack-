@@ -113,6 +113,7 @@ final class OverviewModel {
     }
 
     nonisolated private static func message(for error: Error) -> String {
+        if let text = AppNetwork.proxyErrorText(error) { return text }
         if let e = error as? URLError {
             switch e.code {
             case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .timedOut, .networkConnectionLost:

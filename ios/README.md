@@ -1,6 +1,6 @@
 # Mediastack iOS-App
 
-SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.7.2 (Build 11), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
+SwiftUI-App für den Media-Stack aus `mediastack.sh`. Aktuelle Version: 0.8.1 (Build 13), steht unten in der Übersicht. Die IPA aus GitHub Actions heißt `Mediastack-<Version>-<Build>-unsigned.ipa`.
 
 **IPA-Source (AltStore, SideStore, Feather, ESign …):** Jeder Build auf main legt ein Release `ios-v<Version>-<Build>` mit der IPA und einer `source.json` an. In der Sideload-App einmal diese Source eintragen, neue Versionen erscheinen dann als Update:
 

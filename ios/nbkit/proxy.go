@@ -69,19 +69,76 @@ func serveProxy(l net.Listener) {
 	}
 	for {
 		err := srv.Serve(l)
-		// iOS kann den Socket einer pausierten App schließen: am selben Port neu öffnen,
-		// damit die URLSessions der App ihren Proxy behalten.
+		// iOS kann den Socket einer pausierten App schließen (oder RestartProxy hat ihn
+		// geschlossen): am selben Port neu öffnen, damit die URLSessions ihren Proxy behalten.
 		addr := l.Addr().String()
 		logf("Proxy beendet (%v), öffne %s neu", err, addr)
 		for {
-			time.Sleep(500 * time.Millisecond)
 			nl, lerr := net.Listen("tcp", addr)
 			if lerr == nil {
+				proxyMu.Lock()
+				curListener = nl
+				proxyRestarts++
+				proxyMu.Unlock()
 				l = nl
 				break
 			}
+			time.Sleep(200 * time.Millisecond)
 		}
 	}
+}
+
+// ProxyHealthy prüft, ob der Proxy auf seinem Port antwortet.
+func ProxyHealthy() bool {
+	proxyMu.Lock()
+	port := proxyPort
+	proxyMu.Unlock()
+	if port == 0 {
+		return false
+	}
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(700 * time.Millisecond))
+	if _, err := io.WriteString(c, "GET /__health HTTP/1.1\r\nHost: nbkit\r\nConnection: close\r\n\r\n"); err != nil {
+		return false
+	}
+	buf := make([]byte, 32)
+	n, _ := io.ReadAtLeast(c, buf, 12)
+	return strings.HasPrefix(string(buf[:n]), "HTTP/1.1 204")
+}
+
+// EnsureProxy prüft den Proxy und öffnet ihn neu, wenn er nicht antwortet
+// (z. B. nachdem iOS den Socket im Hintergrund geschlossen hat). true = läuft.
+func EnsureProxy() bool {
+	if ProxyHealthy() {
+		return true
+	}
+	logf("Proxy antwortet nicht, starte ihn neu")
+	proxyMu.Lock()
+	l := curListener
+	proxyMu.Unlock()
+	if l != nil {
+		_ = l.Close()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if ProxyHealthy() {
+			return true
+		}
+	}
+	logf("Proxy startet nicht neu")
+	return false
+}
+
+// ProxyRestarts zählt, wie oft der Proxy neu geöffnet wurde.
+func ProxyRestarts() int {
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
+	return proxyRestarts
 }
 
 func handle(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +147,10 @@ func handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !r.URL.IsAbs() {
+		if r.URL.Path == "/__health" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		http.Error(w, "nur Proxy-Anfragen", http.StatusBadRequest)
 		return
 	}

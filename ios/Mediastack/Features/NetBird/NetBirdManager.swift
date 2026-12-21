@@ -109,6 +109,16 @@ final class NetBirdManager {
     @ObservationIgnored private var pathSignature: String?
     @ObservationIgnored private var pathTask: Task<Void, Never>?
     @ObservationIgnored private var isForeground = false
+    /// Port des eigenen Proxys (bleibt, auch wenn AppNetwork vorübergehend direkt verbindet).
+    @ObservationIgnored private var ownProxyPort = 0
+    /// Proxy-Zustand für die Anzeige.
+    private(set) var proxyHealthy = true
+    struct ProxyRoute: Identifiable, Hashable {
+        var id: String { target }
+        let target: String
+        let info: String
+    }
+    private(set) var proxyRoutes: [ProxyRoute] = []
 
     static let setupKeyAccount = "netbird.setupkey"
     /// So lange warten Anfragen ins Heimnetz auf ein startendes Overlay.
@@ -127,10 +137,15 @@ final class NetBirdManager {
             log = text.split(separator: "\n").suffix(150).map(String.init)
         }
         loadDiagnostics()
-        AppNetwork.lastProxyError = { NbkitLastProxyError() }
+        AppNetwork.lastProxyError = {
+            NbkitProxyHealthy() ? NbkitLastProxyError() : "der interne Proxy antwortet nicht"
+        }
     }
 
     var isEnabled: Bool { mode != .off }
+    var proxyPortText: String { ownProxyPort == 0 ? "aus" : "127.0.0.1:\(ownProxyPort)" }
+    var proxyRestartCount: Int { ownProxyPort == 0 ? 0 : NbkitProxyRestarts() }
+    var usingProxy: Bool { AppNetwork.proxyPort > 0 }
     var isRunning: Bool { node != nil }
 
     // MARK: Lebenszyklus
@@ -152,6 +167,7 @@ final class NetBirdManager {
         defer { pathSignature = signature }
         guard let old = pathSignature, old != signature else { return }
         guard isForeground, mode != .off else { return }
+        ensureProxy()
         pathTask?.cancel()
         // Anfragen ins Heimnetz warten, bis entschieden ist
         NbkitSetStarting(6)
@@ -178,12 +194,13 @@ final class NetBirdManager {
 
     /// Proxy einmal starten; danach bleibt er bis zum App-Ende (ohne Overlay leitet er direkt).
     private func startProxy() {
-        guard AppNetwork.proxyPort == 0 else { return }
+        guard ownProxyPort == 0 else { return }
         NbkitSetDataDir(Self.directory.path)
         NbkitSetHomeDNS(homeDNS)
         var port = 0
         var err: NSError?
         if NbkitStartProxy(&port, &err), port > 0 {
+            ownProxyPort = port
             AppNetwork.setProxyPort(port)
             note("Proxy läuft auf 127.0.0.1:\(port)")
         } else {
@@ -195,8 +212,26 @@ final class NetBirdManager {
     /// ins Heimnetz warten dann kurz, bis feststeht, ob NetBird gebraucht wird.
     func prepareForeground() {
         isForeground = true
+        ensureProxy()
         guard mode != .off, node == nil, state != .starting else { return }
         if mode == .always || ServerConfig.load() != nil { NbkitSetStarting(4) }
+    }
+
+    /// Prüft den Proxy (iOS schließt seinen Socket gern, während die App pausiert) und
+    /// öffnet ihn neu. Bleibt er tot, verbindet die App direkt, statt nur Fehler zu zeigen.
+    func ensureProxy() {
+        guard ownProxyPort > 0 else { return }
+        let ok = NbkitEnsureProxy()
+        proxyHealthy = ok
+        if ok {
+            if AppNetwork.proxyPort != ownProxyPort {
+                AppNetwork.setProxyPort(ownProxyPort)
+                note("Proxy antwortet wieder")
+            }
+        } else if AppNetwork.proxyPort != 0 {
+            AppNetwork.setProxyPort(0)
+            note("Proxy antwortet nicht, verbinde ohne NetBird direkt")
+        }
     }
 
     /// App im Vordergrund oder Einstellung geändert: Overlay nach Modus starten oder stoppen.
@@ -509,6 +544,11 @@ final class NetBirdManager {
     func loadProxyErrors() {
         proxyErrors = NbkitProxyErrors().split(separator: "\n").map(String.init).reversed()
         learnedHosts = NbkitLearnedHosts().split(separator: "\n").map(String.init).sorted()
+        proxyHealthy = ownProxyPort == 0 || NbkitProxyHealthy()
+        proxyRoutes = NbkitProxyRoutes().split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? ProxyRoute(target: parts[0], info: parts[1]) : nil
+        }
     }
 
     func forgetLearnedHosts() {
