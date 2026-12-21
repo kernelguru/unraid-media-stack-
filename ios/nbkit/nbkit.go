@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -391,9 +392,16 @@ func overlayNode(ctx context.Context) *Node {
 // dial wählt den Weg: private Ziele über NetBird (wenn das Overlay läuft),
 // alles andere direkt.
 func dial(ctx context.Context, network, address string) (net.Conn, error) {
+	c, via, err := pickDial(ctx, network, address)
+	recordRoute(address, via, err)
+	return c, err
+}
+
+// pickDial verbindet und meldet, welcher Weg genommen wurde.
+func pickDial(ctx context.Context, network, address string) (net.Conn, string, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var direct net.Dialer
 
@@ -405,22 +413,67 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 			if n := overlayNode(ctx); n != nil {
 				c, derr := overlayDial(ctx, n, network, address)
 				if derr == nil {
-					return c, nil
+					return c, "NetBird (NetBird-DNS)", nil
 				}
-				return nil, fmt.Errorf("%v; NetBird-DNS: %v", oe, derr)
+				return nil, "NetBird", fmt.Errorf("%v; NetBird-DNS: %v", oe, derr)
 			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		ip = resolved
 	}
+	target := net.JoinHostPort(ip.Unmap().String(), port)
 	if isPrivate(ip) {
 		if n := overlayNode(ctx); n != nil {
-			return overlayDial(ctx, n, network, net.JoinHostPort(ip.Unmap().String(), port))
+			c, err := overlayDial(ctx, n, network, target)
+			if err == nil {
+				return c, "NetBird " + target, nil
+			}
+			// Vielleicht sind wir doch im Heimnetz: kurz direkt versuchen.
+			dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			dc, derr := direct.DialContext(dctx, network, target)
+			cancel()
+			if derr == nil {
+				logf("%s: über NetBird nicht erreichbar (%v), direkt verbunden", target, err)
+				return dc, "direkt " + target + " (NetBird gescheitert)", nil
+			}
+			return nil, "NetBird " + target, err
 		}
 	}
-	return direct.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	c, err := direct.DialContext(ctx, network, target)
+	return c, "direkt " + target, err
+}
+
+var (
+	routeMu  sync.Mutex
+	routeLog = map[string]string{}
+)
+
+func recordRoute(address, via string, err error) {
+	line := time.Now().Format("15:04:05") + " " + via
+	if err != nil {
+		line += " – Fehler: " + err.Error()
+	}
+	routeMu.Lock()
+	routeLog[address] = line
+	routeMu.Unlock()
+}
+
+// ProxyRoutes liefert je Ziel den zuletzt genommenen Weg ("ziel\tzeit weg").
+func ProxyRoutes() string {
+	routeMu.Lock()
+	defer routeMu.Unlock()
+	keys := make([]string, 0, len(routeLog))
+	for k := range routeLog {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + "\t" + routeLog[k] + "\n")
+	}
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // overlayDial verbindet über NetBird. Direkt nach dem Start fehlen oft noch Routen
@@ -452,8 +505,10 @@ func overlayDial(ctx context.Context, n *Node, network, address string) (net.Con
 // MARK: Lokaler HTTP-Proxy
 
 var (
-	proxyMu   sync.Mutex
-	proxyPort int
+	proxyMu       sync.Mutex
+	proxyPort     int
+	curListener   net.Listener
+	proxyRestarts int
 )
 
 // StartProxy öffnet den lokalen HTTP-Proxy (CONNECT und normale HTTP-Anfragen)
@@ -469,6 +524,7 @@ func StartProxy() (int, error) {
 		return 0, err
 	}
 	proxyPort = l.Addr().(*net.TCPAddr).Port
+	curListener = l
 	go serveProxy(l)
 	return proxyPort, nil
 }

@@ -60,8 +60,8 @@ enum AppNetwork {
             || ((ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { $0.domain == kCFErrorDomainCFNetwork as String && codes.contains($0.code) } ?? false)
         guard isProxy else { return nil }
         let detail = lastProxyError()
-        return "Über NetBird nicht erreichbar" + (detail.isEmpty ? "." : ": \(detail)")
-            + " Details unter Status → NetBird."
+        return "Verbindung über den NetBird-Proxy gescheitert" + (detail.isEmpty ? "." : ": \(detail).")
+            + " Details unter Server → NetBird."
     }
 
     /// Ersatz für `URLSession.shared`.
