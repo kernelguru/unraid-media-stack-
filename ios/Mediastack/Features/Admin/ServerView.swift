@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// Admin-Tab: Script-Läufe (Update, Full-Update, Doctor, Self-Update), Protokoll und Container-Neustarts.
-struct AdminView: View {
+/// Tab „Server“: früher getrennte Tabs Status und Admin auf einer Seite.
+/// Oben Erreichbarkeit (Mount, Dienste, NetBird), darunter mit Admin-Login
+/// Script-Läufe (Update, Full-Update, Doctor, Self-Update), Protokoll und Container.
+struct ServerView: View {
     @Environment(ServerStore.self) private var serverStore
+    @State private var confirmDisconnect = false
 
     @State private var info: AgentInfo?
     @State private var loggedIn = AgentClient.hasCredentials
@@ -17,62 +20,48 @@ struct AdminView: View {
     private var jobRunning: Bool { info?.job.running == true }
 
     var body: some View {
-        List {
-            if let error {
-                Section {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                }
+        containerDialogs(actionDialogs(list))
+            .confirmationDialog("Server trennen?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                Button("Trennen und Schlüssel löschen", role: .destructive) { serverStore.disconnect() }
+            } message: {
+                Text("Die Server-Adresse und alle gespeicherten API-Keys werden von diesem Gerät entfernt.")
             }
+    }
 
-            if !loggedIn {
-                AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
-            } else {
-                if let notice {
-                    Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
-                }
-                versionSection
-                jobSection
-                actionsSection
-                if info?.canChooseInfinidysk == true {
-                    Section {
-                        NavigationLink {
-                            InfinidyskVersionView()
-                        } label: {
-                            Label("InfiniDysk-Version", systemImage: "shippingbox")
-                        }
-                    } footer: {
-                        Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
-                    }
-                }
-                containersSection
+    /// Aufgeteilt, damit der Compiler den Ausdruck in vertretbarer Zeit prüft.
+    private var list: some View {
+        List {
+            Group {
+                statusSections
+                adminSections
+                connectionSections
             }
+            .glassRows()
         }
         .appBackground()
-        .navigationTitle("Admin")
-        .refreshable { await reload() }
+        .navigationTitle("Server")
+        .refreshable {
+            await serverStore.refresh(includeCatalog: true)
+            await reload()
+        }
+        // status.json schreibt der Server minütlich; die App fragt alle 30 s nach.
+        .task {
+            while !Task.isCancelled {
+                await serverStore.refresh()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .task(id: loggedIn) {
             while !Task.isCancelled {
                 await reload()
                 try? await Task.sleep(for: jobRunning ? .seconds(3) : .seconds(15))
             }
         }
-        .toolbar {
-            if loggedIn {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Abmelden", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            Task {
-                                await serverStore.agent?.logout()
-                                loggedIn = false
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "person.crop.circle")
-                    }
-                }
-            }
-        }
+        .toolbar { serverMenu }
+    }
+
+    private func actionDialogs<V: View>(_ content: V) -> some View {
+        content
         .confirmationDialog(pendingAction.map { "\($0.title) starten?" } ?? "",
                             isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
                             titleVisibility: .visible,
@@ -81,6 +70,10 @@ struct AdminView: View {
         } message: { action in
             Text(action.summary + " Dienste können währenddessen kurz nicht erreichbar sein.")
         }
+    }
+
+    private func containerDialogs<V: View>(_ content: V) -> some View {
+        content
         .confirmationDialog(pendingRestart.map { "\($0.name) neu starten?" } ?? "",
                             isPresented: Binding(get: { pendingRestart != nil }, set: { if !$0 { pendingRestart = nil } }),
                             titleVisibility: .visible,
@@ -112,7 +105,108 @@ struct AdminView: View {
         }
     }
 
+    // MARK: Menü
+
+    @ToolbarContentBuilder private var serverMenu: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Apps neu laden", systemImage: "arrow.clockwise") {
+                    Task { await serverStore.refresh(includeCatalog: true) }
+                }
+                if loggedIn {
+                    Button("Admin abmelden", systemImage: "rectangle.portrait.and.arrow.right") {
+                        Task {
+                            await serverStore.agent?.logout()
+                            loggedIn = false
+                        }
+                    }
+                }
+                Divider()
+                Button("Server trennen", systemImage: "xmark.circle", role: .destructive) {
+                    confirmDisconnect = true
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+    }
+
     // MARK: Abschnitte
+
+    @ViewBuilder private var statusSections: some View {
+        if let error = serverStore.lastError {
+            Section {
+                Label(error, systemImage: "wifi.exclamationmark")
+                    .foregroundStyle(.red)
+            }
+        }
+        MountSection(status: serverStore.status)
+        servicesSection
+    }
+
+    @ViewBuilder private var adminSections: some View {
+        if let error {
+            Section {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+        }
+
+        if !loggedIn {
+            AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
+        } else {
+            if let notice {
+                Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
+            }
+            versionSection
+            jobSection
+            actionsSection
+            if info?.canChooseInfinidysk == true {
+                Section {
+                    NavigationLink {
+                        InfinidyskVersionView()
+                    } label: {
+                        Label("InfiniDysk-Version", systemImage: "shippingbox")
+                    }
+                } footer: {
+                    Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
+                }
+            }
+            containersSection
+        }
+    }
+
+    @ViewBuilder private var connectionSections: some View {
+        Section {
+            NetBirdRow()
+        } footer: {
+            Text("Von unterwegs ohne VPN-App: eingebauter NetBird-Client mit Subnetz-Routen ins Heimnetz.")
+        }
+
+        if let catalog = serverStore.catalog, let host = serverStore.config?.host {
+            Section("Server") {
+                LabeledContent("Adresse", value: host)
+                if let version = catalog.version { LabeledContent("mediastack", value: version) }
+                if let generated = catalog.generated { LabeledContent("Konfiguration vom", value: generated) }
+            }
+        }
+    }
+
+    @ViewBuilder private var servicesSection: some View {
+        Section("Dienste") {
+            if let apps = serverStore.catalog?.apps, !apps.isEmpty {
+                ForEach(apps) { app in
+                    Link(destination: app.url) {
+                        AppRow(app: app, up: serverStore.status?.isUp(app))
+                    }
+                    .foregroundStyle(.primary)
+                }
+            } else {
+                Text("Keine Dienste geladen.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
 
     @ViewBuilder private var versionSection: some View {
         Section("Version") {

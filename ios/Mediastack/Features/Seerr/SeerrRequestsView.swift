@@ -17,23 +17,26 @@ struct SeerrRequestsView: View {
 
     var body: some View {
         List {
-            if let error {
-                Text(error).foregroundStyle(.red)
-            }
-            ForEach(rows) { row in
-                HStack(spacing: 12) {
-                    SeerrPoster(url: row.posterURL)
-                        .frame(width: 44)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(row.title).font(.headline).lineLimit(2)
-                        Text(subtitle(row.request))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            Group {
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                }
+                ForEach(rows) { row in
+                    HStack(spacing: 12) {
+                        SeerrPoster(url: row.posterURL)
+                            .frame(width: 44)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.title).font(.headline).lineLimit(2)
+                            Text(subtitle(row.request))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        SeerrStatusBadge(status: row.request.media.status ?? .unknown, compact: true)
                     }
-                    Spacer()
-                    SeerrStatusBadge(status: row.request.media.status ?? .unknown, compact: true)
                 }
             }
+            .glassRows()
         }
         .overlay {
             if isLoading && rows.isEmpty { ProgressView() }

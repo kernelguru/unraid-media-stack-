@@ -16,78 +16,81 @@ struct LibraryMovieDetailView: View {
 
     var body: some View {
         Form {
-            Section {
-                LibraryHeader(posterURL: movie.posterURL, title: movie.title, lines: headerLines,
-                              monitored: movie.monitored, complete: movie.isAvailable)
-                if let overview = movie.overview, !overview.isEmpty {
-                    Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(6)
-                }
-            }
-
-            if let notice {
-                Section { notice.view }
-            }
-
-            Section("Datei") {
-                if let file = movie.movieFile {
-                    LabeledContent("Qualität", value: file.quality?.name ?? "–")
-                    LabeledContent("Größe", value: Fmt.bytes((file.size ?? movie.sizeOnDisk).map { Double($0) }))
-                    if let path = file.relativePath {
-                        Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Group {
+                Section {
+                    LibraryHeader(posterURL: movie.posterURL, title: movie.title, lines: headerLines,
+                                  monitored: movie.monitored, complete: movie.isAvailable)
+                    if let overview = movie.overview, !overview.isEmpty {
+                        Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(6)
                     }
-                } else {
-                    Label("Noch keine Datei vorhanden", systemImage: "clock")
-                        .foregroundStyle(.orange)
                 }
-            }
 
-            Section("Einstellungen") {
-                Toggle("Überwacht", isOn: Binding(get: { movie.monitored }, set: { value in
-                    run("Speichern") { client in
-                        movie = try await client.updateMovie(id: movie.id) { $0["monitored"] = value }
-                        await reload()
-                    }
-                }))
-                Picker("Qualitätsprofil", selection: Binding(get: { movie.qualityProfileId }, set: { value in
-                    guard let value else { return }
-                    run("Speichern") { client in
-                        movie = try await client.updateMovie(id: movie.id) { $0["qualityProfileId"] = value }
-                        await reload()
-                    }
-                })) {
-                    if profiles.isEmpty, let id = movie.qualityProfileId {
-                        Text("Profil \(id)").tag(Optional(id))
-                    }
-                    ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+                if let notice {
+                    Section { notice.view }
                 }
-            }
-            .disabled(busy != nil)
 
-            Section("Suchen") {
-                actionButton("Automatisch suchen", systemImage: "magnifyingglass") { client in
-                    try await client.command("MoviesSearch", ["movieIds": [movie.id]])
-                    notice = .success("Radarr sucht jetzt automatisch nach „\(movie.title)“.")
-                }
-                Button {
-                    if let client = try? ArrClient(store: serverStore, kind: .radarr) {
-                        manualSearch = .movie(client, title: movie.title, movieId: movie.id)
+                Section("Datei") {
+                    if let file = movie.movieFile {
+                        LabeledContent("Qualität", value: file.quality?.name ?? "–")
+                        LabeledContent("Größe", value: Fmt.bytes((file.size ?? movie.sizeOnDisk).map { Double($0) }))
+                        if let path = file.relativePath {
+                            Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    } else {
+                        Label("Noch keine Datei vorhanden", systemImage: "clock")
+                            .foregroundStyle(.orange)
                     }
-                } label: {
-                    Label("Manuell suchen und auswählen", systemImage: "list.bullet.rectangle")
                 }
-                actionButton("Aktualisieren und Ordner scannen", systemImage: "arrow.clockwise") { client in
-                    try await client.command("RefreshMovie", ["movieIds": [movie.id]])
-                    notice = .success("Radarr aktualisiert die Daten und scannt den Ordner.")
-                }
-            }
-            .disabled(busy != nil)
 
-            Section {
-                Button(role: .destructive) { confirmDelete = true } label: {
-                    Label("Aus Radarr entfernen …", systemImage: "trash")
+                Section("Einstellungen") {
+                    Toggle("Überwacht", isOn: Binding(get: { movie.monitored }, set: { value in
+                        run("Speichern") { client in
+                            movie = try await client.updateMovie(id: movie.id) { $0["monitored"] = value }
+                            await reload()
+                        }
+                    }))
+                    Picker("Qualitätsprofil", selection: Binding(get: { movie.qualityProfileId }, set: { value in
+                        guard let value else { return }
+                        run("Speichern") { client in
+                            movie = try await client.updateMovie(id: movie.id) { $0["qualityProfileId"] = value }
+                            await reload()
+                        }
+                    })) {
+                        if profiles.isEmpty, let id = movie.qualityProfileId {
+                            Text("Profil \(id)").tag(Optional(id))
+                        }
+                        ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+                    }
                 }
                 .disabled(busy != nil)
+
+                Section("Suchen") {
+                    actionButton("Automatisch suchen", systemImage: "magnifyingglass") { client in
+                        try await client.command("MoviesSearch", ["movieIds": [movie.id]])
+                        notice = .success("Radarr sucht jetzt automatisch nach „\(movie.title)“.")
+                    }
+                    Button {
+                        if let client = try? ArrClient(store: serverStore, kind: .radarr) {
+                            manualSearch = .movie(client, title: movie.title, movieId: movie.id)
+                        }
+                    } label: {
+                        Label("Manuell suchen und auswählen", systemImage: "list.bullet.rectangle")
+                    }
+                    actionButton("Aktualisieren und Ordner scannen", systemImage: "arrow.clockwise") { client in
+                        try await client.command("RefreshMovie", ["movieIds": [movie.id]])
+                        notice = .success("Radarr aktualisiert die Daten und scannt den Ordner.")
+                    }
+                }
+                .disabled(busy != nil)
+
+                Section {
+                    Button(role: .destructive) { confirmDelete = true } label: {
+                        Label("Aus Radarr entfernen …", systemImage: "trash")
+                    }
+                    .disabled(busy != nil)
+                }
             }
+            .glassRows()
         }
         .appBackground()
         .navigationTitle(movie.title)
@@ -218,7 +221,7 @@ struct LibraryBusyBadge: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
+            .glassCapsule()
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .opacity))
         }

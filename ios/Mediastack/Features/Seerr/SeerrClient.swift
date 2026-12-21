@@ -36,6 +36,25 @@ struct SeerrClient {
         try await get("search", query: ["query": text, "page": String(page), "language": language])
     }
 
+    /// Genres für Filme bzw. Serien (TMDB, Namen in der Seerr-Sprache).
+    func genres(for type: SeerrMediaType) async throws -> [SeerrGenre] {
+        try await get("genres/\(type == .tv ? "tv" : "movie")", query: ["language": language])
+    }
+
+    /// Filme oder Serien entdecken, optional nach Genre gefiltert und sortiert.
+    /// Kein `language`-Parameter: Seerr würde damit auf die Originalsprache filtern.
+    func discover(_ filter: SeerrDiscoverFilter, page: Int = 1) async throws -> SeerrPage<SeerrResult> {
+        var query = ["page": String(page), "sortBy": filter.sort.value(for: filter.type)]
+        if let genre = filter.genre { query["genre"] = String(genre.id) }
+        if filter.sort == .rating { query["voteCountGte"] = "300" }
+        if filter.sort == .newest {
+            // Sonst stehen angekündigte Titel ohne Datum ganz oben
+            let today = Date.now.formatted(.iso8601.year().month().day())
+            query[filter.type == .tv ? "firstAirDateLte" : "primaryReleaseDateLte"] = today
+        }
+        return try await get(filter.type == .tv ? "discover/tv" : "discover/movies", query: query)
+    }
+
     func movie(id: Int) async throws -> SeerrMovieDetails {
         try await get("movie/\(id)", query: ["language": language])
     }

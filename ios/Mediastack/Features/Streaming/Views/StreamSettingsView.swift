@@ -20,73 +20,76 @@ struct StreamSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Toggle("Automatisch aus mediastack", isOn: $draft.autoConfigure)
-                } footer: {
-                    Text(draft.autoConfigure
-                         ? "Adressen und Schlüssel von InfiniDysk und rclone kommen aus apps.json des Dashboards und bleiben so immer aktuell."
-                         : "Eigene Adressen und Schlüssel, z. B. für einen anderen Server.")
-                }
-
-                Section("Aktualisierung") {
-                    if !draft.autoConfigure {
-                        TextField("Name", text: $draft.serverName)
+                Group {
+                    Section {
+                        Toggle("Automatisch aus mediastack", isOn: $draft.autoConfigure)
+                    } footer: {
+                        Text(draft.autoConfigure
+                             ? "Adressen und Schlüssel von InfiniDysk und rclone kommen aus apps.json des Dashboards und bleiben so immer aktuell."
+                             : "Eigene Adressen und Schlüssel, z. B. für einen anderen Server.")
                     }
-                    Stepper(value: $draft.refreshInterval, in: 2...120, step: 1) {
-                        LabeledContent("Aktualisierung", value: "alle \(Int(draft.refreshInterval)) s")
-                    }
-                    Toggle("Selbstsignierte Zertifikate erlauben", isOn: $draft.allowInsecureTLS)
-                }
 
-                if draft.autoConfigure {
-                    autoSection
-                } else {
-                    infiniSection
-                    rcloneSection
-                }
-
-                Section {
-                    Button {
-                        Task { await runTest() }
-                    } label: {
-                        HStack {
-                            Label("Verbindung testen", systemImage: "antenna.radiowaves.left.and.right")
-                            Spacer()
-                            if testing { ProgressView() }
+                    Section("Aktualisierung") {
+                        if !draft.autoConfigure {
+                            TextField("Name", text: $draft.serverName)
                         }
+                        Stepper(value: $draft.refreshInterval, in: 2...120, step: 1) {
+                            LabeledContent("Aktualisierung", value: "alle \(Int(draft.refreshInterval)) s")
+                        }
+                        Toggle("Selbstsignierte Zertifikate erlauben", isOn: $draft.allowInsecureTLS)
                     }
-                    .disabled(testing)
-                    ForEach(results) { r in
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(r.service).font(.subheadline.weight(.semibold))
-                                Text(r.message).font(.caption).foregroundStyle(.secondary)
+
+                    if draft.autoConfigure {
+                        autoSection
+                    } else {
+                        infiniSection
+                        rcloneSection
+                    }
+
+                    Section {
+                        Button {
+                            Task { await runTest() }
+                        } label: {
+                            HStack {
+                                Label("Verbindung testen", systemImage: "antenna.radiowaves.left.and.right")
+                                Spacer()
+                                if testing { ProgressView() }
                             }
-                        } icon: {
-                            Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundStyle(r.ok ? Color.green : Color.red)
+                        }
+                        .disabled(testing)
+                        ForEach(results) { r in
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(r.service).font(.subheadline.weight(.semibold))
+                                    Text(r.message).font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .foregroundStyle(r.ok ? Color.green : Color.red)
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button("Lokalen Verlauf löschen", role: .destructive) { confirmClear = true }
+                        LabeledContent("Gespeicherte Messungen", value: Fmt.number(store.samples.count))
+                    } header: {
+                        Text("Daten")
+                    } footer: {
+                        Text("Der Live-Verlauf wird nur aufgezeichnet, solange die App geöffnet ist, und bleibt auf diesem Gerät.")
+                    }
+
+                    Section("Info") {
+                        LabeledContent("App-Version", value: "\(AppInfo.version) (\(AppInfo.build))")
+                        Link(destination: URL(string: "https://www.infinidysk.com/")!) {
+                            Label("InfiniDysk-Dokumentation", systemImage: "book")
+                        }
+                        Link(destination: URL(string: "https://rclone.org/rc/")!) {
+                            Label("rclone Remote Control", systemImage: "book")
                         }
                     }
                 }
-
-                Section {
-                    Button("Lokalen Verlauf löschen", role: .destructive) { confirmClear = true }
-                    LabeledContent("Gespeicherte Messungen", value: Fmt.number(store.samples.count))
-                } header: {
-                    Text("Daten")
-                } footer: {
-                    Text("Der Live-Verlauf wird nur aufgezeichnet, solange die App geöffnet ist, und bleibt auf diesem Gerät.")
-                }
-
-                Section("Info") {
-                    LabeledContent("App-Version", value: "\(AppInfo.version) (\(AppInfo.build))")
-                    Link(destination: URL(string: "https://www.infinidysk.com/")!) {
-                        Label("InfiniDysk-Dokumentation", systemImage: "book")
-                    }
-                    Link(destination: URL(string: "https://rclone.org/rc/")!) {
-                        Label("rclone Remote Control", systemImage: "book")
-                    }
-                }
+                .glassRows()
             }
             .scrollContentBackground(.hidden)
             .background { AppBackground() }

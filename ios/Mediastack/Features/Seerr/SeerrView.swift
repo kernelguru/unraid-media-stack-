@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Tab "Anfragen": Trending, Suche und Anfrage-Knopf über Seerr.
+/// Tab "Anfragen": Trending, Filme/Serien nach Genre, Suche und Anfrage-Knopf über Seerr.
 struct SeerrView: View {
     @Environment(ServerStore.self) private var serverStore
     @State private var model = SeerrDiscoverModel()
@@ -34,13 +34,26 @@ struct SeerrView: View {
     }
 
     private var title: String {
-        if case .search = model.mode { return "Suche" }
-        return "Im Trend"
+        switch model.mode {
+        case .search: return "Suche"
+        case .trending: return "Im Trend"
+        case .discover(let filter):
+            return filter.genre?.name ?? (filter.type == .tv ? "Serien" : "Filme")
+        }
+    }
+
+    private var isSearching: Bool {
+        if case .search = model.mode { return true }
+        return false
     }
 
     @ViewBuilder
     private func content(client: SeerrClient) -> some View {
         ScrollView {
+            if !isSearching {
+                SeerrFilterBar(model: model)
+                    .padding(.bottom, 4)
+            }
             if let error = model.error, model.items.isEmpty {
                 ContentUnavailableView {
                     Label("Seerr nicht erreichbar", systemImage: "wifi.exclamationmark")
@@ -79,6 +92,94 @@ struct SeerrView: View {
             model.configure(client)
             if model.items.isEmpty { await model.reload() }
         }
+    }
+}
+
+/// Auswahl Trend / Filme / Serien, darunter Sortierung und Genres als Glas-Chips.
+private struct SeerrFilterBar: View {
+    let model: SeerrDiscoverModel
+
+    private enum Kind: Hashable { case trending, movie, tv }
+
+    private var filter: SeerrDiscoverFilter? {
+        if case .discover(let filter) = model.browse { return filter }
+        return nil
+    }
+
+    private var kind: Binding<Kind> {
+        Binding {
+            switch filter?.type {
+            case .movie?: return .movie
+            case .tv?: return .tv
+            default: return .trending
+            }
+        } set: { newKind in
+            switch newKind {
+            case .trending: model.setBrowse(.trending)
+            case .movie: model.setBrowse(.discover(SeerrDiscoverFilter(type: .movie, sort: filter?.sort ?? .popular)))
+            case .tv: model.setBrowse(.discover(SeerrDiscoverFilter(type: .tv, sort: filter?.sort ?? .popular)))
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Auswahl", selection: kind) {
+                Text("Im Trend").tag(Kind.trending)
+                Text("Filme").tag(Kind.movie)
+                Text("Serien").tag(Kind.tv)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+
+            if let filter {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            Picker("Sortierung", selection: Binding(
+                                get: { filter.sort },
+                                set: { sort in
+                                    var next = filter
+                                    next.sort = sort
+                                    model.setBrowse(.discover(next))
+                                })) {
+                                ForEach(SeerrDiscoverSort.allCases) { sort in
+                                    Label(sort.label, systemImage: sort.systemImage).tag(sort)
+                                }
+                            }
+                        } label: {
+                            Label(filter.sort.label, systemImage: "arrow.up.arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .glassCapsule(interactive: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        GlassChip(title: "Alle Genres", selected: filter.genre == nil) {
+                            select(nil, in: filter)
+                        }
+                        ForEach(model.genres[filter.type] ?? []) { genre in
+                            GlassChip(title: genre.name, selected: filter.genre?.id == genre.id) {
+                                select(genre, in: filter)
+                            }
+                        }
+                        if model.genres[filter.type] == nil {
+                            ProgressView().padding(.horizontal, 8)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 2)
+                }
+                .task(id: filter.type) { await model.loadGenres(for: filter.type) }
+            }
+        }
+    }
+
+    private func select(_ genre: SeerrGenre?, in filter: SeerrDiscoverFilter) {
+        var next = filter
+        next.genre = genre
+        model.setBrowse(.discover(next))
     }
 }
 
@@ -138,8 +239,8 @@ struct SeerrStatusBadge: View {
                         .padding(.vertical, 4)
                 }
             }
-            .foregroundStyle(.white)
-            .background(color, in: Capsule())
+            .foregroundStyle(color)
+            .glassCapsule()
             .accessibilityLabel(status.label)
         }
     }

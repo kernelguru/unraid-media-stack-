@@ -9,7 +9,7 @@ struct RootView: View {
     @State private var tab: AppTab = .overview
 
     enum AppTab: Hashable {
-        case overview, status, requests, library, streaming, admin
+        case overview, requests, library, streaming, server
     }
 
     var body: some View {
@@ -34,14 +34,10 @@ struct RootView: View {
                     Tab("Streaming", systemImage: "externaldrive.connected.to.line.below", value: AppTab.streaming) {
                         StreamingView()   // bringt einen eigenen NavigationStack mit
                     }
-                    Tab("Status", systemImage: "waveform.path.ecg", value: AppTab.status) {
+                    // Status und Admin zusammen: fünf Tabs passen auf dem iPhone ohne „Mehr“
+                    Tab("Server", systemImage: "server.rack", value: AppTab.server) {
                         NavigationStack {
-                            StatusView()
-                        }
-                    }
-                    Tab("Admin", systemImage: "wrench.and.screwdriver", value: AppTab.admin) {
-                        NavigationStack {
-                            AdminView()
+                            ServerView()
                         }
                     }
                 }

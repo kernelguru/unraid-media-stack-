@@ -372,7 +372,7 @@ struct ProviderRow: View {
                 Text("P\(provider.priority)")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.15), in: Capsule())
+                    .glassCapsule()
                 Spacer()
                 Text(Fmt.speed(provider.bps)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

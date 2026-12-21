@@ -12,60 +12,63 @@ struct SetupView: View {
 
     var body: some View {
         Form {
-            Section {
-                TextField("z. B. 192.168.1.10", text: $input)
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($fieldFocused)
-                    .submitLabel(.go)
-                    .onSubmit { Task { await check() } }
-                    .onChange(of: input) { probe = nil; error = nil }
-            } header: {
-                Text("Server")
-            } footer: {
-                Text("IP-Adresse deines Unraid-Servers. Das Dashboard läuft standardmäßig auf Port \(ServerConfig.defaultDashboardPort). Der Server ist nur im Heimnetz oder per VPN erreichbar.")
-            }
-
-            Section {
-                Button {
-                    Task { await check() }
-                } label: {
-                    HStack {
-                        Text("Verbindung prüfen")
-                        Spacer()
-                        if isLoading { ProgressView() }
-                    }
-                }
-                .disabled(isLoading || ServerConfig(userInput: input) == nil)
-            }
-
-            Section {
-                NetBirdRow()
-            } footer: {
-                Text("Nicht zuhause? Mit NetBird erreicht die App den Server über eine Subnetz-Route ins Heimnetz, ohne VPN-App.")
-            }
-
-            if let error {
+            Group {
                 Section {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                }
-            }
-
-            if let probe {
-                ProbeResultSection(probe: probe)
-
-                Section {
-                    Button("Server speichern") {
-                        serverStore.connect(probe)
-                    }
-                    .bold()
+                    TextField("z. B. 192.168.1.10", text: $input)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($fieldFocused)
+                        .submitLabel(.go)
+                        .onSubmit { Task { await check() } }
+                        .onChange(of: input) { probe = nil; error = nil }
+                } header: {
+                    Text("Server")
                 } footer: {
-                    Text("Die \(probe.keyCount) Schlüssel aus apps.json werden nur in der Keychain dieses Geräts gespeichert.")
+                    Text("IP-Adresse deines Unraid-Servers. Das Dashboard läuft standardmäßig auf Port \(ServerConfig.defaultDashboardPort). Der Server ist nur im Heimnetz oder per VPN erreichbar.")
+                }
+
+                Section {
+                    Button {
+                        Task { await check() }
+                    } label: {
+                        HStack {
+                            Text("Verbindung prüfen")
+                            Spacer()
+                            if isLoading { ProgressView() }
+                        }
+                    }
+                    .disabled(isLoading || ServerConfig(userInput: input) == nil)
+                }
+
+                Section {
+                    NetBirdRow()
+                } footer: {
+                    Text("Nicht zuhause? Mit NetBird erreicht die App den Server über eine Subnetz-Route ins Heimnetz, ohne VPN-App.")
+                }
+
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if let probe {
+                    ProbeResultSection(probe: probe)
+
+                    Section {
+                        Button("Server speichern") {
+                            serverStore.connect(probe)
+                        }
+                        .bold()
+                    } footer: {
+                        Text("Die \(probe.keyCount) Schlüssel aus apps.json werden nur in der Keychain dieses Geräts gespeichert.")
+                    }
                 }
             }
+            .glassRows()
         }
         .appBackground()
         .navigationTitle("Einrichtung")
