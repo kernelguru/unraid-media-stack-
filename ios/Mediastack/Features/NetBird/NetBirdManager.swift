@@ -1,5 +1,6 @@
 import Foundation
 import NBKit
+import Network
 import Observation
 import UIKit
 
@@ -104,6 +105,10 @@ final class NetBirdManager {
     @ObservationIgnored private let pending = NetBirdPendingNode()
     @ObservationIgnored private var evaluating = false
     @ObservationIgnored private var routeTask: Task<Void, Never>?
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private var pathSignature: String?
+    @ObservationIgnored private var pathTask: Task<Void, Never>?
+    @ObservationIgnored private var isForeground = false
 
     static let setupKeyAccount = "netbird.setupkey"
     /// So lange warten Anfragen ins Heimnetz auf ein startendes Overlay.
@@ -133,6 +138,42 @@ final class NetBirdManager {
     /// Beim App-Start, bevor die erste URLSession gebaut wird.
     func bootstrap() {
         if isEnabled { startProxy() }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let signature = "\(path.status)|" + path.availableInterfaces.map { "\($0.type)" }.joined(separator: ",")
+                + (path.usesInterfaceType(.wifi) ? "|wifi" : "") + (path.usesInterfaceType(.cellular) ? "|cell" : "")
+            Task { @MainActor in self?.networkChanged(signature) }
+        }
+        pathMonitor.start(queue: .main)
+    }
+
+    /// WLAN <-> Mobilfunk: neu entscheiden, ob NetBird gebraucht wird. Ein laufendes
+    /// Overlay wird neu verbunden (der eingebettete Client bemerkt den Wechsel nicht selbst).
+    private func networkChanged(_ signature: String) {
+        defer { pathSignature = signature }
+        guard let old = pathSignature, old != signature else { return }
+        guard isForeground, mode != .off else { return }
+        pathTask?.cancel()
+        // Anfragen ins Heimnetz warten, bis entschieden ist
+        NbkitSetStarting(6)
+        pathTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled else { return }
+            self.note("Netzwechsel erkannt")
+            if self.node != nil {
+                if self.mode == .auto, let config = ServerConfig.load(), await Self.probeDirect(config) {
+                    self.directReachable = true
+                    self.note("Server direkt erreichbar, NetBird wird nicht gebraucht")
+                    await self.stopOverlay()
+                } else {
+                    self.note("NetBird verbindet neu")
+                    await self.stopOverlay()
+                    await self.startOverlay()
+                }
+            } else {
+                await self.evaluate()
+            }
+            NbkitSetStarting(0)
+        }
     }
 
     /// Proxy einmal starten; danach bleibt er bis zum App-Ende (ohne Overlay leitet er direkt).
@@ -153,6 +194,7 @@ final class NetBirdManager {
     /// Vor evaluate() aufrufen (synchron, z. B. beim Wechsel in den Vordergrund): Anfragen
     /// ins Heimnetz warten dann kurz, bis feststeht, ob NetBird gebraucht wird.
     func prepareForeground() {
+        isForeground = true
         guard mode != .off, node == nil, state != .starting else { return }
         if mode == .always || ServerConfig.load() != nil { NbkitSetStarting(4) }
     }
@@ -196,6 +238,8 @@ final class NetBirdManager {
 
     /// App geht in den Hintergrund: Overlay abbauen (iOS pausiert es ohnehin).
     func enterBackground() async {
+        isForeground = false
+        pathTask?.cancel()
         guard node != nil else { return }
         await stopOverlay()
     }
@@ -220,24 +264,16 @@ final class NetBirdManager {
         NbkitSetStarting(Self.startWaitSeconds)
         defer { startingSince = nil }
         do {
-            let key = setupKey.trimmed
-            if peerRegistered || !key.isEmpty {
+            // Gespeicherter Peer-Schlüssel: anmelden ohne Setup-Key und ohne Browser
+            if peerRegistered || NbkitHasStoredPeer(Self.directory.path) {
                 do {
-                    try await launch(setupKey: peerRegistered ? "" : key, jwt: "")
+                    try await launch(setupKey: "", jwt: "")
                 } catch let error where Self.needsLogin(error) {
-                    note("Peer braucht eine neue Anmeldung …")
-                    if !key.isEmpty {
-                        try await launch(setupKey: key, jwt: "")
-                    } else {
-                        let jwt = try await obtainToken()
-                        startingSince = .now
-                        try await launch(setupKey: "", jwt: jwt)
-                    }
+                    note("NetBird lehnt den Peer ab (\(Self.describe(error))), melde neu an …")
+                    try await register()
                 }
             } else {
-                let jwt = try await obtainToken()
-                startingSince = .now
-                try await launch(setupKey: "", jwt: jwt)
+                try await register()
             }
             peerRegistered = true
             state = .running
@@ -255,6 +291,24 @@ final class NetBirdManager {
             note("Fehler: \(text)")
             loadDiagnostics()
         }
+    }
+
+    /// Neue Anmeldung: mit Setup-Key, und wenn der ungültig oder verbraucht ist
+    /// (Einmal-Key), mit dem NetBird-Login im Browser.
+    private func register() async throws {
+        let key = setupKey.trimmed
+        if !key.isEmpty {
+            do {
+                try await launch(setupKey: key, jwt: "")
+                return
+            } catch let error where error.localizedDescription.lowercased().contains("setup key") {
+                note("Setup-Key ungültig oder schon verbraucht, Login im Browser …")
+                setupKey = ""
+            }
+        }
+        let jwt = try await obtainToken()
+        startingSince = .now
+        try await launch(setupKey: "", jwt: jwt)
     }
 
     private func launch(setupKey: String, jwt: String) async throws {
