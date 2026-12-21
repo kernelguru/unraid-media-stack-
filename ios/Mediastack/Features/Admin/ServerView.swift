@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// Admin-Tab: Script-Läufe (Update, Full-Update, Doctor, Self-Update), Protokoll und Container-Neustarts.
-struct AdminView: View {
+/// Tab „Server“: früher getrennte Tabs Status und Admin auf einer Seite.
+/// Oben Erreichbarkeit (Mount, Dienste, NetBird), darunter mit Admin-Login
+/// Script-Läufe (Update, Full-Update, Doctor, Self-Update), Protokoll und Container.
+struct ServerView: View {
     @Environment(ServerStore.self) private var serverStore
+    @State private var confirmDisconnect = false
 
     @State private var info: AgentInfo?
     @State private var loggedIn = AgentClient.hasCredentials
@@ -18,39 +21,79 @@ struct AdminView: View {
 
     var body: some View {
         List {
-            if let error {
-                Section {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                }
-            }
-
-            if !loggedIn {
-                AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
-            } else {
-                if let notice {
-                    Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
-                }
-                versionSection
-                jobSection
-                actionsSection
-                if info?.canChooseInfinidysk == true {
+            Group {
+                if let error = serverStore.lastError {
                     Section {
-                        NavigationLink {
-                            InfinidyskVersionView()
-                        } label: {
-                            Label("InfiniDysk-Version", systemImage: "shippingbox")
-                        }
-                    } footer: {
-                        Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
+                        Label(error, systemImage: "wifi.exclamationmark")
+                            .foregroundStyle(.red)
                     }
                 }
-                containersSection
+
+                // MARK: Status
+                MountSection(status: serverStore.status)
+                servicesSection
+
+                // MARK: Verwaltung
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if !loggedIn {
+                    AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
+                } else {
+                    if let notice {
+                        Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
+                    }
+                    versionSection
+                    jobSection
+                    actionsSection
+                    if info?.canChooseInfinidysk == true {
+                        Section {
+                            NavigationLink {
+                                InfinidyskVersionView()
+                            } label: {
+                                Label("InfiniDysk-Version", systemImage: "shippingbox")
+                            }
+                        } footer: {
+                            Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
+                        }
+                    }
+                    containersSection
+                }
+
+                // MARK: Verbindung
+                Section {
+                    NetBirdRow()
+                } footer: {
+                    Text("Von unterwegs ohne VPN-App: eingebauter NetBird-Client mit Subnetz-Routen ins Heimnetz.")
+                }
+
+                if let catalog = serverStore.catalog, let host = serverStore.config?.host {
+                    Section("Server") {
+                        LabeledContent("Adresse", value: host)
+                        if let version = catalog.version { LabeledContent("mediastack", value: version) }
+                        if let generated = catalog.generated { LabeledContent("Konfiguration vom", value: generated) }
+                    }
+                }
             }
+            .glassRows()
         }
         .appBackground()
-        .navigationTitle("Admin")
-        .refreshable { await reload() }
+        .navigationTitle("Server")
+        .refreshable {
+            await serverStore.refresh(includeCatalog: true)
+            await reload()
+        }
+        // status.json schreibt der Server minütlich; die App fragt alle 30 s nach.
+        .task {
+            while !Task.isCancelled {
+                await serverStore.refresh()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .task(id: loggedIn) {
             while !Task.isCancelled {
                 await reload()
@@ -58,20 +101,32 @@ struct AdminView: View {
             }
         }
         .toolbar {
-            if loggedIn {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Abmelden", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Apps neu laden", systemImage: "arrow.clockwise") {
+                        Task { await serverStore.refresh(includeCatalog: true) }
+                    }
+                    if loggedIn {
+                        Button("Admin abmelden", systemImage: "rectangle.portrait.and.arrow.right") {
                             Task {
                                 await serverStore.agent?.logout()
                                 loggedIn = false
                             }
                         }
-                    } label: {
-                        Image(systemName: "person.crop.circle")
                     }
+                    Divider()
+                    Button("Server trennen", systemImage: "xmark.circle", role: .destructive) {
+                        confirmDisconnect = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .confirmationDialog("Server trennen?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button("Trennen und Schlüssel löschen", role: .destructive) { serverStore.disconnect() }
+        } message: {
+            Text("Die Server-Adresse und alle gespeicherten API-Keys werden von diesem Gerät entfernt.")
         }
         .confirmationDialog(pendingAction.map { "\($0.title) starten?" } ?? "",
                             isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
@@ -113,6 +168,22 @@ struct AdminView: View {
     }
 
     // MARK: Abschnitte
+
+    @ViewBuilder private var servicesSection: some View {
+        Section("Dienste") {
+            if let apps = serverStore.catalog?.apps, !apps.isEmpty {
+                ForEach(apps) { app in
+                    Link(destination: app.url) {
+                        AppRow(app: app, up: serverStore.status?.isUp(app))
+                    }
+                    .foregroundStyle(.primary)
+                }
+            } else {
+                Text("Keine Dienste geladen.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
 
     @ViewBuilder private var versionSection: some View {
         Section("Version") {

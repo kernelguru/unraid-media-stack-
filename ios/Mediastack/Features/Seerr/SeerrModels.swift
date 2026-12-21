@@ -110,6 +110,49 @@ struct SeerrResult: Codable, Hashable, Identifiable {
     var listID: String { "\(mediaType.rawValue)-\(id)" }
 }
 
+struct SeerrGenre: Codable, Hashable, Identifiable {
+    let id: Int
+    let name: String
+}
+
+/// Sortierung beim Entdecken nach Genre.
+enum SeerrDiscoverSort: String, CaseIterable, Identifiable, Hashable {
+    case popular, rating, newest
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .popular: return "Beliebt"
+        case .rating: return "Beste Bewertung"
+        case .newest: return "Neueste"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .popular: return "flame"
+        case .rating: return "star"
+        case .newest: return "calendar"
+        }
+    }
+
+    func value(for type: SeerrMediaType) -> String {
+        switch self {
+        case .popular: return "popularity.desc"
+        case .rating: return "vote_average.desc"
+        case .newest: return type == .tv ? "first_air_date.desc" : "primary_release_date.desc"
+        }
+    }
+}
+
+/// Filme oder Serien, optional auf ein Genre beschränkt.
+struct SeerrDiscoverFilter: Hashable {
+    var type: SeerrMediaType
+    var genre: SeerrGenre?
+    var sort: SeerrDiscoverSort = .popular
+}
+
 struct SeerrPage<Item: Codable & Hashable>: Codable, Hashable {
     let page: Int
     let totalPages: Int

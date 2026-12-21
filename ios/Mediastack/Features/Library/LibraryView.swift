@@ -25,10 +25,12 @@ struct LibraryView: View {
                     ForEach(filteredMovies) { movie in
                         NavigationLink(value: movie) { LibraryMovieRow(movie: movie) }
                     }
+                    .glassRows()
                 } else {
                     ForEach(filteredSeries) { show in
                         NavigationLink(value: show) { LibrarySeriesRow(series: show) }
                     }
+                    .glassRows()
                 }
             }
             .overlay { overlay }

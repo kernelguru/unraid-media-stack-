@@ -228,7 +228,7 @@ struct V1ProviderRow: View {
                     Text(type)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                        .glassCapsule()
                 }
                 Spacer()
                 Text(Fmt.speed(provider.speedBps)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

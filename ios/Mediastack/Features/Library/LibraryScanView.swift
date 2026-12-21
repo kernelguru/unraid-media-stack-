@@ -123,61 +123,64 @@ struct LibraryScanView: View {
 
     var body: some View {
         List {
-            if let notice {
-                Section { notice.view }
-            }
-
-            Section {
-                Button {
-                    run("Alle") {
-                        try await client.scanAll()
-                        notice = .success("\(app.name) scannt jetzt alle Bibliotheken.")
-                    }
-                } label: {
-                    HStack {
-                        Label("Alle Bibliotheken scannen", systemImage: "arrow.triangle.2.circlepath")
-                        Spacer()
-                        if busy == "Alle" { ProgressView() }
-                    }
+            Group {
+                if let notice {
+                    Section { notice.view }
                 }
-                .disabled(busy != nil)
-                scanStatus
-            } footer: {
-                Text("Sucht nach neuen, geänderten und gelöschten Dateien. Radarr und Sonarr stoßen nach einem Import normalerweise selbst einen Scan an.")
-            }
 
-            Section("Bibliotheken") {
-                if isLoading && libraries.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity)
-                }
-                ForEach(libraries) { library in
-                    HStack(spacing: 12) {
-                        Image(systemName: library.symbol)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(library.name)
-                            if let path = library.locations?.first {
-                                Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                Section {
+                    Button {
+                        run("Alle") {
+                            try await client.scanAll()
+                            notice = .success("\(app.name) scannt jetzt alle Bibliotheken.")
                         }
-                        Spacer()
-                        if busy == library.id {
-                            ProgressView()
-                        } else {
-                            Button("Scannen") {
-                                run(library.id) {
-                                    try await client.scan(library)
-                                    notice = .success("\(app.name) scannt jetzt „\(library.name)“.")
+                    } label: {
+                        HStack {
+                            Label("Alle Bibliotheken scannen", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if busy == "Alle" { ProgressView() }
+                        }
+                    }
+                    .disabled(busy != nil)
+                    scanStatus
+                } footer: {
+                    Text("Sucht nach neuen, geänderten und gelöschten Dateien. Radarr und Sonarr stoßen nach einem Import normalerweise selbst einen Scan an.")
+                }
+
+                Section("Bibliotheken") {
+                    if isLoading && libraries.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                    ForEach(libraries) { library in
+                        HStack(spacing: 12) {
+                            Image(systemName: library.symbol)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(library.name)
+                                if let path = library.locations?.first {
+                                    Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(busy != nil)
+                            Spacer()
+                            if busy == library.id {
+                                ProgressView()
+                            } else {
+                                Button("Scannen") {
+                                    run(library.id) {
+                                        try await client.scan(library)
+                                        notice = .success("\(app.name) scannt jetzt „\(library.name)“.")
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(busy != nil)
+                            }
                         }
                     }
                 }
             }
+            .glassRows()
         }
         .appBackground()
         .navigationTitle("\(app.name)-Scan")

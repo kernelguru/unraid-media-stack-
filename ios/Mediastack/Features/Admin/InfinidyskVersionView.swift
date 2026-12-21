@@ -18,18 +18,21 @@ struct InfinidyskVersionView: View {
 
     var body: some View {
         List {
-            if let error {
-                Section {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            Group {
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    }
+                }
+                if let versions {
+                    currentSection(versions)
+                    optionsSection(versions)
+                    historySection(versions)
+                } else if loading {
+                    Section { HStack { ProgressView(); Text("Versionen werden geladen …").foregroundStyle(.secondary) } }
                 }
             }
-            if let versions {
-                currentSection(versions)
-                optionsSection(versions)
-                historySection(versions)
-            } else if loading {
-                Section { HStack { ProgressView(); Text("Versionen werden geladen …").foregroundStyle(.secondary) } }
-            }
+            .glassRows()
         }
         .appBackground()
         .navigationTitle("InfiniDysk-Version")

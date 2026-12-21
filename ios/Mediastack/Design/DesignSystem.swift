@@ -491,3 +491,94 @@ extension View {
             .background { AppBackground() }
     }
 }
+
+// MARK: - Glas für Listen, Chips und Badges
+
+/// Zeilenhintergrund im Glas-Look statt der grau-schwarzen Standardzellen.
+struct GlassRowBackground: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .overlay(Color.white.opacity(scheme == .dark ? 0.05 : 0.30))
+    }
+}
+
+/// Kapsel aus Glas, optional eingefärbt. Ab iOS 26 echtes Liquid Glass.
+struct GlassCapsule: ViewModifier {
+    var tint: Color? = nil
+    var interactive = false
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            glass(content)
+        } else {
+            legacy(content)
+        }
+        #else
+        legacy(content)
+        #endif
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    private func glass(_ content: Content) -> some View {
+        var style = Glass.regular
+        if let tint { style = style.tint(tint.opacity(0.35)) }
+        if interactive { style = style.interactive() }
+        return content.glassEffect(style, in: Capsule())
+    }
+    #endif
+
+    private func legacy(_ content: Content) -> some View {
+        content
+            .background {
+                Capsule().fill(.ultraThinMaterial)
+                    .overlay { if let tint { Capsule().fill(tint.opacity(0.25)) } }
+            }
+            .overlay {
+                Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0.06)],
+                                                      startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.75)
+            }
+    }
+}
+
+extension View {
+    /// Für alle Zeilen darunter (Section, Group oder einzelne Zeile) den Glas-Hintergrund setzen.
+    func glassRows() -> some View {
+        listRowBackground(GlassRowBackground())
+    }
+
+    func glassCapsule(tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(GlassCapsule(tint: tint, interactive: interactive))
+    }
+}
+
+/// Auswahl-Chip im Glas-Look (z. B. Genres).
+struct GlassChip: View {
+    let title: String
+    var systemImage: String? = nil
+    var selected = false
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(.subheadline.weight(selected ? .semibold : .regular))
+            .foregroundStyle(selected ? Color.primary : Color.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glassCapsule(tint: selected ? .accentColor : nil, interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}

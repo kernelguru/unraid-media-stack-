@@ -70,11 +70,13 @@ struct ArrReleaseSheet: View {
                     Picker("Staffel", selection: $selected) {
                         ForEach(search.targets) { Text($0.label).tag(Optional($0.target)) }
                     }
+                    .glassRows()
                 }
                 if let grabbed {
                     Label("Download gestartet: \(grabbed.title)", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                         .font(.subheadline)
+                        .glassRows()
                 }
                 if let error {
                     ErrorBanner(message: error)
@@ -89,6 +91,7 @@ struct ArrReleaseSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 8)
+                    .glassRows()
                 } else if visible.isEmpty && error == nil {
                     ContentUnavailableView("Keine Treffer", systemImage: "magnifyingglass",
                                            description: Text(hiddenCount > 0
@@ -104,6 +107,7 @@ struct ArrReleaseSheet: View {
                             .buttonStyle(.plain)
                             .disabled(grabbing != nil)
                         }
+                        .glassRows()
                     } header: {
                         if !visible.isEmpty {
                             Text(hiddenCount > 0 ? "\(visible.count) Treffer · \(hiddenCount) abgelehnt ausgeblendet"

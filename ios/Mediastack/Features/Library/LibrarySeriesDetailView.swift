@@ -22,70 +22,73 @@ struct LibrarySeriesDetailView: View {
 
     var body: some View {
         Form {
-            Section {
-                LibraryHeader(posterURL: series.posterURL, title: series.title, lines: headerLines,
-                              monitored: series.monitored, complete: series.isComplete,
-                              partial: (series.statistics?.episodeFileCount ?? 0) > 0)
-                if let overview = series.overview, !overview.isEmpty {
-                    Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(6)
-                }
-            }
-
-            if let notice {
-                Section { notice.view }
-            }
-
-            Section("Einstellungen") {
-                Toggle("Serie überwacht", isOn: Binding(get: { series.monitored }, set: { value in
-                    save { $0["monitored"] = value }
-                }))
-                Picker("Qualitätsprofil", selection: Binding(get: { series.qualityProfileId }, set: { value in
-                    guard let value else { return }
-                    save { $0["qualityProfileId"] = value }
-                })) {
-                    if profiles.isEmpty, let id = series.qualityProfileId {
-                        Text("Profil \(id)").tag(Optional(id))
-                    }
-                    ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
-                }
-                if let size = series.statistics?.sizeOnDisk, size > 0 {
-                    LabeledContent("Belegt", value: Fmt.bytes(Double(size)))
-                }
-            }
-            .disabled(busy != nil)
-
-            Section {
-                ForEach(seasons) { season in
-                    seasonRow(season)
-                    if expanded.contains(season.seasonNumber) {
-                        episodeRows(season)
+            Group {
+                Section {
+                    LibraryHeader(posterURL: series.posterURL, title: series.title, lines: headerLines,
+                                  monitored: series.monitored, complete: series.isComplete,
+                                  partial: (series.statistics?.episodeFileCount ?? 0) > 0)
+                    if let overview = series.overview, !overview.isEmpty {
+                        Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(6)
                     }
                 }
-            } header: {
-                Text("Staffeln")
-            } footer: {
-                Text("Tippe auf eine Staffel, um ihre Folgen zu sehen. Der Schalter legt fest, ob Sonarr neue und fehlende Folgen automatisch lädt, für die ganze Staffel oder je Folge. Über die Lupe lässt sich jede Staffel und jede Folge automatisch oder manuell suchen.")
-            }
-            .disabled(busy != nil)
 
-            Section("Ganze Serie") {
-                Button { run("Suche") { client in
-                    try await client.command("SeriesSearch", ["seriesId": series.id])
-                    notice = .success("Sonarr sucht jetzt alle fehlenden überwachten Folgen.")
-                } } label: {
-                    Label("Fehlende Folgen automatisch suchen", systemImage: "magnifyingglass")
+                if let notice {
+                    Section { notice.view }
                 }
-                Button { run("Aktualisieren") { client in
-                    try await client.command("RefreshSeries", ["seriesId": series.id])
-                    notice = .success("Sonarr aktualisiert die Daten und scannt den Ordner.")
-                } } label: {
-                    Label("Aktualisieren und Ordner scannen", systemImage: "arrow.clockwise")
+
+                Section("Einstellungen") {
+                    Toggle("Serie überwacht", isOn: Binding(get: { series.monitored }, set: { value in
+                        save { $0["monitored"] = value }
+                    }))
+                    Picker("Qualitätsprofil", selection: Binding(get: { series.qualityProfileId }, set: { value in
+                        guard let value else { return }
+                        save { $0["qualityProfileId"] = value }
+                    })) {
+                        if profiles.isEmpty, let id = series.qualityProfileId {
+                            Text("Profil \(id)").tag(Optional(id))
+                        }
+                        ForEach(profiles) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    if let size = series.statistics?.sizeOnDisk, size > 0 {
+                        LabeledContent("Belegt", value: Fmt.bytes(Double(size)))
+                    }
                 }
-                Button(role: .destructive) { confirmDelete = true } label: {
-                    Label("Aus Sonarr entfernen …", systemImage: "trash")
+                .disabled(busy != nil)
+
+                Section {
+                    ForEach(seasons) { season in
+                        seasonRow(season)
+                        if expanded.contains(season.seasonNumber) {
+                            episodeRows(season)
+                        }
+                    }
+                } header: {
+                    Text("Staffeln")
+                } footer: {
+                    Text("Tippe auf eine Staffel, um ihre Folgen zu sehen. Der Schalter legt fest, ob Sonarr neue und fehlende Folgen automatisch lädt, für die ganze Staffel oder je Folge. Über die Lupe lässt sich jede Staffel und jede Folge automatisch oder manuell suchen.")
                 }
+                .disabled(busy != nil)
+
+                Section("Ganze Serie") {
+                    Button { run("Suche") { client in
+                        try await client.command("SeriesSearch", ["seriesId": series.id])
+                        notice = .success("Sonarr sucht jetzt alle fehlenden überwachten Folgen.")
+                    } } label: {
+                        Label("Fehlende Folgen automatisch suchen", systemImage: "magnifyingglass")
+                    }
+                    Button { run("Aktualisieren") { client in
+                        try await client.command("RefreshSeries", ["seriesId": series.id])
+                        notice = .success("Sonarr aktualisiert die Daten und scannt den Ordner.")
+                    } } label: {
+                        Label("Aktualisieren und Ordner scannen", systemImage: "arrow.clockwise")
+                    }
+                    Button(role: .destructive) { confirmDelete = true } label: {
+                        Label("Aus Sonarr entfernen …", systemImage: "trash")
+                    }
+                }
+                .disabled(busy != nil)
             }
-            .disabled(busy != nil)
+            .glassRows()
         }
         .appBackground()
         .navigationTitle(series.title)
