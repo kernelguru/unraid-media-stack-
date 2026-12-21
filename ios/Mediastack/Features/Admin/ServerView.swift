@@ -20,64 +20,21 @@ struct ServerView: View {
     private var jobRunning: Bool { info?.job.running == true }
 
     var body: some View {
+        containerDialogs(actionDialogs(list))
+            .confirmationDialog("Server trennen?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                Button("Trennen und Schlüssel löschen", role: .destructive) { serverStore.disconnect() }
+            } message: {
+                Text("Die Server-Adresse und alle gespeicherten API-Keys werden von diesem Gerät entfernt.")
+            }
+    }
+
+    /// Aufgeteilt, damit der Compiler den Ausdruck in vertretbarer Zeit prüft.
+    private var list: some View {
         List {
             Group {
-                if let error = serverStore.lastError {
-                    Section {
-                        Label(error, systemImage: "wifi.exclamationmark")
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                // MARK: Status
-                MountSection(status: serverStore.status)
-                servicesSection
-
-                // MARK: Verwaltung
-                if let error {
-                    Section {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                if !loggedIn {
-                    AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
-                } else {
-                    if let notice {
-                        Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
-                    }
-                    versionSection
-                    jobSection
-                    actionsSection
-                    if info?.canChooseInfinidysk == true {
-                        Section {
-                            NavigationLink {
-                                InfinidyskVersionView()
-                            } label: {
-                                Label("InfiniDysk-Version", systemImage: "shippingbox")
-                            }
-                        } footer: {
-                            Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
-                        }
-                    }
-                    containersSection
-                }
-
-                // MARK: Verbindung
-                Section {
-                    NetBirdRow()
-                } footer: {
-                    Text("Von unterwegs ohne VPN-App: eingebauter NetBird-Client mit Subnetz-Routen ins Heimnetz.")
-                }
-
-                if let catalog = serverStore.catalog, let host = serverStore.config?.host {
-                    Section("Server") {
-                        LabeledContent("Adresse", value: host)
-                        if let version = catalog.version { LabeledContent("mediastack", value: version) }
-                        if let generated = catalog.generated { LabeledContent("Konfiguration vom", value: generated) }
-                    }
-                }
+                statusSections
+                adminSections
+                connectionSections
             }
             .glassRows()
         }
@@ -100,34 +57,11 @@ struct ServerView: View {
                 try? await Task.sleep(for: jobRunning ? .seconds(3) : .seconds(15))
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("Apps neu laden", systemImage: "arrow.clockwise") {
-                        Task { await serverStore.refresh(includeCatalog: true) }
-                    }
-                    if loggedIn {
-                        Button("Admin abmelden", systemImage: "rectangle.portrait.and.arrow.right") {
-                            Task {
-                                await serverStore.agent?.logout()
-                                loggedIn = false
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("Server trennen", systemImage: "xmark.circle", role: .destructive) {
-                        confirmDisconnect = true
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
-        .confirmationDialog("Server trennen?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-            Button("Trennen und Schlüssel löschen", role: .destructive) { serverStore.disconnect() }
-        } message: {
-            Text("Die Server-Adresse und alle gespeicherten API-Keys werden von diesem Gerät entfernt.")
-        }
+        .toolbar { serverMenu }
+    }
+
+    private func actionDialogs<V: View>(_ content: V) -> some View {
+        content
         .confirmationDialog(pendingAction.map { "\($0.title) starten?" } ?? "",
                             isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
                             titleVisibility: .visible,
@@ -136,6 +70,10 @@ struct ServerView: View {
         } message: { action in
             Text(action.summary + " Dienste können währenddessen kurz nicht erreichbar sein.")
         }
+    }
+
+    private func containerDialogs<V: View>(_ content: V) -> some View {
+        content
         .confirmationDialog(pendingRestart.map { "\($0.name) neu starten?" } ?? "",
                             isPresented: Binding(get: { pendingRestart != nil }, set: { if !$0 { pendingRestart = nil } }),
                             titleVisibility: .visible,
@@ -167,7 +105,92 @@ struct ServerView: View {
         }
     }
 
+    // MARK: Menü
+
+    @ToolbarContentBuilder private var serverMenu: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Apps neu laden", systemImage: "arrow.clockwise") {
+                    Task { await serverStore.refresh(includeCatalog: true) }
+                }
+                if loggedIn {
+                    Button("Admin abmelden", systemImage: "rectangle.portrait.and.arrow.right") {
+                        Task {
+                            await serverStore.agent?.logout()
+                            loggedIn = false
+                        }
+                    }
+                }
+                Divider()
+                Button("Server trennen", systemImage: "xmark.circle", role: .destructive) {
+                    confirmDisconnect = true
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+    }
+
     // MARK: Abschnitte
+
+    @ViewBuilder private var statusSections: some View {
+        if let error = serverStore.lastError {
+            Section {
+                Label(error, systemImage: "wifi.exclamationmark")
+                    .foregroundStyle(.red)
+            }
+        }
+        MountSection(status: serverStore.status)
+        servicesSection
+    }
+
+    @ViewBuilder private var adminSections: some View {
+        if let error {
+            Section {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+        }
+
+        if !loggedIn {
+            AgentLoginSection { loggedIn = true; error = nil; Task { await reload() } }
+        } else {
+            if let notice {
+                Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
+            }
+            versionSection
+            jobSection
+            actionsSection
+            if info?.canChooseInfinidysk == true {
+                Section {
+                    NavigationLink {
+                        InfinidyskVersionView()
+                    } label: {
+                        Label("InfiniDysk-Version", systemImage: "shippingbox")
+                    }
+                } footer: {
+                    Text("Version wählen (latest, nightly, Releases). Sie wird getestet, bei Problemen läuft automatisch wieder die letzte stabile.")
+                }
+            }
+            containersSection
+        }
+    }
+
+    @ViewBuilder private var connectionSections: some View {
+        Section {
+            NetBirdRow()
+        } footer: {
+            Text("Von unterwegs ohne VPN-App: eingebauter NetBird-Client mit Subnetz-Routen ins Heimnetz.")
+        }
+
+        if let catalog = serverStore.catalog, let host = serverStore.config?.host {
+            Section("Server") {
+                LabeledContent("Adresse", value: host)
+                if let version = catalog.version { LabeledContent("mediastack", value: version) }
+                if let generated = catalog.generated { LabeledContent("Konfiguration vom", value: generated) }
+            }
+        }
+    }
 
     @ViewBuilder private var servicesSection: some View {
         Section("Dienste") {
