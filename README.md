@@ -219,6 +219,10 @@ So funktioniert die Einstellungsseite:
 - Container `nzbhydra2` auf Port 5076. Login: Admin-Benutzer der Apps, Form-Login.
 - **Indexer kommen aus Prowlarr:** Jeder aktive Usenet-Indexer wird als „Prowlarr: Name“ eingetragen, über seinen eigenen Prowlarr-Endpunkt (`http://<IP>:9696/<id>/api`). Eigene Indexer in Hydra bleiben erhalten.
 - Der **Watchdog gleicht alle 5 Minuten ab.** Bei Änderungen in Prowlarr wird Hydra kurz gestoppt, die `nzbhydra.yml` angepasst und Hydra wieder gestartet.
+- **Version** (`NZBHYDRA_VERSION`, ab Script 4.15.0): `latest` oder eine feste Version wie `8.9.0`, im Dashboard unter *Einstellungen → Erweitert*. Eine feste Version bleibt auch bei `full-update` stehen.
+  - Vor jedem Versionswechsel sichert das Script die Daten. Startet die neue Version nicht, kommen bisherige Version und Daten zurück. Dieselbe Version wird erst nach einer neuen Auswahl oder mit einem neuen Image wieder probiert.
+  - **Von 9.x auf 8.x** startet Hydra mit leerer Konfiguration, weil 8.x die Daten von 9.x nicht lesen kann. API-Key, Login und Prowlarr-Indexer trägt das Script neu ein. Verlauf und eigene Einstellungen liegen in `appdata/nzbhydra2.v<Version>-<Datum>`.
+  - Alte Versionen bekommen keine Sicherheitskorrekturen, deshalb nur im LAN betreiben.
 
 ### Newznab-Proxy (`NEWZNAB_PROXY_ENABLED`, ab Script 4.14.0)
 - Container `newznab-proxy` auf Port 5077, eigene Weboberfläche mit dem Admin-Login der Apps.

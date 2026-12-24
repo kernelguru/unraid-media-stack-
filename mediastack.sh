@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.14.0"
+SCRIPT_VERSION="4.15.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -157,7 +157,7 @@ IMG_SEERR="ghcr.io/seerr-team/seerr:latest"
 IMG_RECYCLARR="ghcr.io/recyclarr/recyclarr:8"    # "latest" wird nicht mehr gepflegt
 IMG_DASHBOARD="nginx:alpine"
 IMG_AGENT="python:3-alpine"           # Dashboard-Aktionen
-IMG_NZBHYDRA="lscr.io/linuxserver/nzbhydra2:latest"
+IMG_NZBHYDRA=""                         # leer = lscr.io/linuxserver/nzbhydra2:<NZBHYDRA_VERSION>
 IMG_AIOSTREAMS="ghcr.io/viren070/aiostreams:latest"
 IMG_TRAEFIK="traefik:v3"
 IMG_JOB="debian:stable-slim"            # führt Script-Läufe aus (nsenter)
@@ -194,6 +194,7 @@ WATCHDOG_ENABLED=true
 # (15 Min.) -> neu starten, max. 3 Neustarts/Stunde. Ausnahmen (Leerzeichen):
 WATCHDOG_IGNORE=""
 # ---- Add-ons (auch im Dashboard unter "Einstellungen" schaltbar) ----------
+NZBHYDRA_VERSION="latest"            # latest oder feste Version, z. B. 8.9.0 (Wechsel mit Sicherung und Rückweg)
 NZBHYDRA_ENABLED=false               # NZBHydra2, Indexer automatisch aus Prowlarr
 NEWZNAB_PROXY_ENABLED=false          # Newznab-Proxy vor den Indexern, eigener User-Agent für Suche/Download
 AIOSTREAMS_ENABLED=false             # AIOStreams (Stremio/AIOStreams-App) über InfiniDysk + NZBHydra2
@@ -294,7 +295,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -328,6 +329,8 @@ ND2_TARGET=$(cat "$STATE_DIR/infinidysk2.target" 2>/dev/null || true)
 [[ $ND2_TARGET =~ $ND2_TAG_RE ]] || ND2_TARGET=${INFINIDYSK_CHANNEL:-latest}
 [[ $ND2_TARGET =~ $ND2_TAG_RE ]] || ND2_TARGET=latest
 [[ -n $IMG_INFINIDYSK2 ]] || IMG_INFINIDYSK2="ghcr.io/infinidysk/infinidysk-next:$ND2_TARGET"
+[[ $NZBHYDRA_VERSION =~ ^(latest|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || NZBHYDRA_VERSION=latest
+[[ -n $IMG_NZBHYDRA ]] || IMG_NZBHYDRA="lscr.io/linuxserver/nzbhydra2:$NZBHYDRA_VERSION"
 [[ -z $PROXY_NETWORK && $PLATFORM == unraid ]] && PROXY_NETWORK=br0
 RC_USER=${RC_USER:-rclone}; RC_PASS_CONF=${RC_PASS:-}
 # Mediaserver: mediastack.conf > gespeicherte Wahl > (Erstinstallation: Frage)
@@ -603,6 +606,7 @@ write_default_conf() {
 #GOTIFY_PRIORITY=$GOTIFY_PRIORITY  GOTIFY_ARR=$GOTIFY_ARR
 # ---- Add-ons (auch im Dashboard → Einstellungen; Werte hier haben Vorrang) ----
 #NEWZNAB_PROXY_ENABLED=$NEWZNAB_PROXY_ENABLED  # Newznab-Proxy, Port P_NEWZNAB_PROXY=$P_NEWZNAB_PROXY
+#NZBHYDRA_VERSION="$NZBHYDRA_VERSION"          # latest oder z. B. 8.9.0
 #NZBHYDRA_ENABLED=$NZBHYDRA_ENABLED  AIOSTREAMS_ENABLED=$AIOSTREAMS_ENABLED
 #PROXY_ENABLED=$PROXY_ENABLED  PROXY_DOMAIN="$PROXY_DOMAIN"  PROXY_IP="$PROXY_IP"
 #DESEC_TOKEN=""                      # deSEC-API-Token für DNS-01 und A-Records
@@ -944,6 +948,7 @@ CHECK = {
     "duration": r"^\d{1,5}(s|m|h|d|w)$",
     "cron": r"^(@(hourly|daily|weekly|monthly)|([\d*/,-]+ ){4}[\d*/,-]+)$",
     "provider": r"^[a-z0-9]{2,30}$",
+    "hydraver": r"^(latest|\d{1,3}\.\d{1,3}\.\d{1,3})$",
     "image": r"^[a-z0-9][a-z0-9._/:@-]{0,199}$",
     "zone": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
     "subdomains": r"^([a-z0-9]{2,20}=(@|-|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(;|$))*$",
@@ -1782,6 +1787,15 @@ PYAGENT
   "effect": "Container wird angelegt/entfernt"
  },
  {
+  "key": "NZBHYDRA_VERSION",
+  "group": "Erweitert",
+  "label": "NZBHydra2-Version",
+  "type": "hydraver",
+  "help": "latest oder eine feste Version, z. B. 8.9.0. Startet sie nicht, kommt die bisherige zurück.",
+  "warn": "Von 9.x auf 8.x startet Hydra mit leerer Konfiguration (Sicherung bleibt). Alte Versionen haben keine neuen Sicherheitskorrekturen.",
+  "effect": "Container wird neu angelegt"
+ },
+ {
   "key": "NEWZNAB_PROXY_ENABLED",
   "group": "Add-ons",
   "label": "Newznab-Proxy",
@@ -2350,6 +2364,119 @@ hydra_sync() {  # [force] – nur bei Änderung: Hydra stoppen, nzbhydra.yml anp
   fi
   rm -f "$in/hydra-input.json"
   docker start nzbhydra2 >/dev/null 2>&1
+}
+
+# ---- NZBHydra2: Versionswechsel mit Sicherung und Rückweg ----------------------
+# Hydra 9 hat Datenbank und Konfiguration umgestellt, 8.x verweigert diese Daten. Zustand in $STATE_DIR:
+#   nzbhydra.ver   zuletzt sauber gestartete Version
+#   nzbhydra.bad   "Image-ID|Einstellung" einer Version, die nicht startete (neue Auswahl = neuer Versuch)
+HY_DATA="$APPDATA/nzbhydra2"
+HY_STABLE="mediastack/nzbhydra2:stable"
+hy_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null; }
+hy_ver() {  # image -> 8.9.0 (Label "Linuxserver.io version:- v8.9.0-ls104 …"), leer wenn unbekannt
+  docker image inspect -f '{{index .Config.Labels "build_version"}}' "$1" 2>/dev/null \
+    | sed -nE 's/.*version:- *v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p'
+}
+hy_older() { [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | head -1) == "$1" ]]; }   # ist $1 älter als $2?
+
+hy_prepare() {  # vor run_ct: Image holen, bei anderer Version Daten sichern
+  HY_TRIAL=0; HY_BACKUP=""; HY_FRESH=0; HY_OLD=""; HY_NEW=""
+  local id cur="" want=$IMG_NZBHYDRA cfg
+  if ! hy_id "$IMG_NZBHYDRA" >/dev/null && ! docker pull -q "$IMG_NZBHYDRA" >/dev/null 2>&1; then
+    warn "  $IMG_NZBHYDRA nicht ladbar (gibt es die Version?)"
+    if exists nzbhydra2; then IMG_NZBHYDRA=$(docker inspect -f '{{.Config.Image}}' nzbhydra2)
+    elif hy_id "$HY_STABLE" >/dev/null; then IMG_NZBHYDRA=$HY_STABLE
+    else return 1; fi
+    warn "  NZBHydra2 bleibt auf der bisherigen Version"; return 0
+  fi
+  id=$(hy_id "$IMG_NZBHYDRA")
+  if [[ $(cat "$STATE_DIR/nzbhydra.bad" 2>/dev/null) == "$id|$want" ]] && hy_id "$HY_STABLE" >/dev/null; then
+    log "  $want startete zuletzt nicht – bleibe auf $(hy_ver "$HY_STABLE")"
+    IMG_NZBHYDRA=$HY_STABLE; return 0
+  fi
+  if exists nzbhydra2; then
+    cur=$(docker inspect -f '{{.Image}}' nzbhydra2)
+    [[ $cur == "$id" ]] && return 0
+    (( APPLY )) || return 0                               # run_ct weist dann nur auf "update" hin
+    [[ $(docker inspect -f '{{index .Config.Labels "mediastack.hash"}}' nzbhydra2) =~ ^[0-9a-f]{12}$ ]] || return 0   # fremder Container
+  fi
+  [[ -f $HY_DATA/nzbhydra.yml ]] || return 0              # noch keine Daten
+  HY_NEW=$(hy_ver "$id")
+  HY_OLD=$(cat "$STATE_DIR/nzbhydra.ver" 2>/dev/null || true)
+  [[ -n $HY_OLD || -z $cur ]] || HY_OLD=$(hy_ver "$cur")
+  if [[ -z $HY_OLD ]]; then                               # sonst am Konfig-Format erkennen (8.9 = 24)
+    cfg=$(sed -nE 's/^ +configVersion: *"?([0-9]+).*/\1/p' "$HY_DATA/nzbhydra.yml" | head -1)
+    (( ${cfg:-0} > 24 )) && HY_OLD=9.0.0 || HY_OLD=8.0.0
+  fi
+  [[ -n $HY_NEW && $HY_NEW == "$HY_OLD" ]] && return 0    # nur neu gebautes Image derselben Version
+  [[ -z $cur ]] || docker tag "$cur" "$HY_STABLE"
+  log "  Wechsel $HY_OLD → ${HY_NEW:-unbekannt}: sichere die Daten"
+  exists nzbhydra2 && remove_ct nzbhydra2
+  if [[ -n $HY_NEW ]] && hy_older "$HY_NEW" 9.0.0 && ! hy_older "$HY_OLD" 9.0.0; then
+    HY_FRESH=1; HY_BACKUP="$HY_DATA.v$HY_OLD-$(date +%Y%m%d-%H%M%S)"
+    mv "$HY_DATA" "$HY_BACKUP" || die "NZBHydra2: Sicherung nach $HY_BACKUP fehlgeschlagen"
+    mkdir -p "$HY_DATA"; chown "$PUID:$PGID" "$HY_DATA"
+    rm -f "$STATE_DIR/.hydra.sig"                         # Login, API-Key und Indexer neu eintragen
+    log "  $HY_NEW kann Daten aus $HY_OLD nicht lesen – Start mit leerer Konfiguration"
+  else
+    HY_BACKUP="$HY_DATA.pre-update"; rm -rf "$HY_BACKUP"
+    if ! cp -a "$HY_DATA" "$HY_BACKUP"; then
+      rm -rf "$HY_BACKUP"; HY_BACKUP=""
+      if hy_id "$HY_STABLE" >/dev/null; then
+        warn "  Sicherung fehlgeschlagen (Platte voll?) – bleibe auf $HY_OLD"; IMG_NZBHYDRA=$HY_STABLE; return 0
+      fi
+      die "NZBHydra2: Sicherung fehlgeschlagen (Platte voll?)"
+    fi
+  fi
+  HY_TRIAL=1
+}
+
+hy_run() {
+  run_ct nzbhydra2 $P_NZBHYDRA "$ICON/nzbhydra2.png" -- \
+    "${LSIO_ENV[@]}" -p $P_NZBHYDRA:5076 -v "$HY_DATA:/config" "$IMG_NZBHYDRA"
+}
+
+hy_up() {  # [sekunden] – läuft Hydra und ist die Konfiguration abgeglichen?
+  local i
+  for i in $(seq 1 60); do [[ -f $HY_DATA/nzbhydra.yml ]] && break; sleep 3; done
+  wait_http "http://127.0.0.1:$P_NZBHYDRA/" "${1:-300}" || return 1
+  # nur bei Änderung (Indexer, Key, Login) – sonst kein Hydra-Neustart bei jedem Update
+  if hydra_sync; then log "  Indexer aus Prowlarr abgeglichen, Login $ADMIN_USER"; else warn "  Abgleich mit Prowlarr fehlgeschlagen"; fi
+  wait_http "http://127.0.0.1:$P_NZBHYDRA/" "${1:-300}"
+}
+
+hy_ok() {  # Version merken, Kopie von vor dem Update aufräumen
+  docker tag "$(docker inspect -f '{{.Image}}' nzbhydra2)" "$HY_STABLE" 2>/dev/null || true
+  hy_ver "$HY_STABLE" > "$STATE_DIR/nzbhydra.ver" || true
+  if (( HY_TRIAL )); then
+    rm -f "$STATE_DIR/nzbhydra.bad"
+    if (( HY_FRESH )); then log "  NZBHydra2 $HY_NEW läuft · alte Daten: $HY_BACKUP"
+    else rm -rf "$HY_BACKUP"; log "  NZBHydra2 $HY_NEW läuft"; fi
+  fi
+}
+
+hy_rollback() {
+  warn "NZBHydra2 ${HY_NEW:-$IMG_NZBHYDRA} startet nicht:"
+  docker logs --tail 15 nzbhydra2 2>&1 | sed 's/^/      /' >&2 || true
+  if ! hy_id "$HY_STABLE" >/dev/null; then
+    warn "  Kein Image für den Rückweg vorhanden · Daten von vorher: $HY_BACKUP"
+    notify "NZBHydra2 startet nicht" "${HY_NEW:-$IMG_NZBHYDRA} – Daten von vorher: $HY_BACKUP" 3
+    return 0
+  fi
+  echo "$(hy_id "$IMG_NZBHYDRA")|$IMG_NZBHYDRA" > "$STATE_DIR/nzbhydra.bad"
+  remove_ct nzbhydra2
+  rm -rf "$HY_DATA.failed"; mv "$HY_DATA" "$HY_DATA.failed"; mv "$HY_BACKUP" "$HY_DATA"
+  rm -f "$STATE_DIR/.hydra.sig"
+  local bad=${HY_NEW:-$IMG_NZBHYDRA}
+  IMG_NZBHYDRA=$HY_STABLE; HY_TRIAL=0
+  hy_run
+  if hy_up; then
+    hy_ok; log "  Rückweg: NZBHydra2 $HY_OLD läuft wieder"
+    notify "NZBHydra2: Version zurückgenommen" "$bad startete nicht, $HY_OLD läuft wieder" 3
+  else
+    warn "  Auch $HY_OLD antwortet nicht – docker logs nzbhydra2"
+    notify "NZBHydra2 startet nicht" "$bad und $HY_OLD – docker logs nzbhydra2" 3
+  fi
 }
 
 # ---- Proxy (Traefik, DNS-01 über deSEC) ----------------------------------------
@@ -4695,6 +4822,7 @@ case "$CMD" in
       _pf=()
       # InfiniDysk 2.x: immer gegen latest prüfen (auch wenn gerade die stabile Version läuft)
       if [[ $c == infinidysk && $(nd_ver) == 2 ]]; then _img=$IMG_INFINIDYSK2; _pf=(--platform "$ND2_PLATFORM"); fi
+      [[ $c == nzbhydra2 ]] && _img=$IMG_NZBHYDRA         # auch wenn gerade der Rückweg läuft
       log "Hole $_img"
       docker pull -q "${_pf[@]}" "$_img" >/dev/null || die "Pull fehlgeschlagen: $_img"
       _new=$(docker image inspect -f '{{.Id}}' "$_img")
@@ -4702,6 +4830,8 @@ case "$CMD" in
         log "$c: Image ist bereits aktuell"
       elif [[ $c == infinidysk && $(cat "$STATE_DIR/infinidysk2.bad" 2>/dev/null) == "$_new" ]]; then
         log "$c: $IMG_INFINIDYSK2 ist die Version, die zuletzt nicht startete – bleibt auf der stabilen"
+      elif [[ $c == nzbhydra2 && $(cat "$STATE_DIR/nzbhydra.bad" 2>/dev/null) == "$_new|$_img" ]]; then
+        log "$c: $_img startete zuletzt nicht – bleibt auf der bisherigen Version"
       else
         remove_ct "$c" && log "$c: neues Image – wird neu angelegt (Daten bleiben)"
       fi
@@ -6418,13 +6548,12 @@ if [[ $NZBHYDRA_ENABLED == true ]]; then
   mkdir -p "$APPDATA/nzbhydra2"; chown "$PUID:$PGID" "$APPDATA/nzbhydra2"
   [[ -n ${NZBHYDRA_API_KEY:-} ]] || { NZBHYDRA_API_KEY=$(genkey); save_secret NZBHYDRA_API_KEY "$NZBHYDRA_API_KEY"; }
   write_hydra_edit
-  run_ct nzbhydra2 $P_NZBHYDRA "$ICON/nzbhydra2.png" -- \
-    "${LSIO_ENV[@]}" -p $P_NZBHYDRA:5076 -v "$APPDATA/nzbhydra2:/config" "$IMG_NZBHYDRA"
-  for _i in $(seq 1 60); do [[ -f $APPDATA/nzbhydra2/nzbhydra.yml ]] && break; sleep 3; done
-  wait_http "http://127.0.0.1:$P_NZBHYDRA/" || warn "  NZBHydra2 antwortet nicht"
-  # nur bei Änderung (Indexer, Key, Login) – sonst kein Hydra-Neustart bei jedem Update
-  hydra_sync && log "  Indexer aus Prowlarr abgeglichen, Login $ADMIN_USER" || warn "  Abgleich mit Prowlarr fehlgeschlagen"
-  wait_http "http://127.0.0.1:$P_NZBHYDRA/" || true
+  if hy_prepare; then
+    hy_run
+    if hy_up $(( HY_TRIAL ? 600 : 300 )); then hy_ok      # Datenbank-Umstellung kann dauern
+    elif (( HY_TRIAL )); then hy_rollback
+    else warn "  NZBHydra2 antwortet nicht – docker logs nzbhydra2"; fi
+  fi
 elif exists nzbhydra2; then
   remove_ct nzbhydra2
 fi
