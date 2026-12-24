@@ -222,7 +222,8 @@ So funktioniert die Einstellungsseite:
 
 ### Newznab-Proxy (`NEWZNAB_PROXY_ENABLED`, ab Script 4.14.0)
 - Container `newznab-proxy` auf Port 5077, eigene Weboberfläche mit dem Admin-Login der Apps.
-- Sitzt zwischen Prowlarr und den Indexern. Der **User-Agent** ist für Suche und Download getrennt einstellbar (SABnzbd, NZBGet, eigener Text), auch pro Indexer.
+- Sitzt zwischen Prowlarr und den Indexern. Der **User-Agent** ist für Suche und Download getrennt einstellbar (SABnzbd, NZBGet, Prowlarr, Sonarr, eigener Text), auch pro Indexer.
+- **Limits** pro Indexer (24 Stunden, pro Minute) und **Cache** für Suchen und NZBs, damit gleiche Anfragen den Indexer nur einmal erreichen.
 - Indexer trägst du in der Oberfläche ein, **In Prowlarr anlegen** übernimmt sie nach Prowlarr. Den alten, direkten Eintrag dort danach deaktivieren.
 - Anleitung und Betrieb ohne Media-Stack: [`newznab-proxy/`](newznab-proxy/README.md)
 

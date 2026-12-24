@@ -28,17 +28,39 @@ Für **Suche** (auch Caps) und **Download** getrennt einstellbar, als Vorgabe f�
 |---|---|
 | SABnzbd | `SABnzbd/<Version>` |
 | NZBGet | `nzbget/<Version>` |
+| Prowlarr | `Prowlarr/<Version> (<System>)`, z. B. `Prowlarr/3.2.1.5871 (alpine 3.24.4)` |
+| Sonarr | `Sonarr/<Version> (<System>)` |
 | Eigener Text | was du einträgst |
 | Vom Client übernehmen | der User-Agent von Prowlarr, Radarr usw. |
 
-Die Formate stammen aus dem Quellcode der beiden Programme. Die Versionen trägst du unter *User-Agent* selbst nach. Andere Header des Clients gibt der Proxy nie weiter.
+Die Formate stammen aus dem Quellcode der Programme. Die Versionen trägst du unter *Einstellungen* selbst nach. Was deine eigenen Installationen senden, steht im *Protokoll* unter „Von“. Andere Header des Clients gibt der Proxy nie weiter.
 
 > Manche Indexer schließen bestimmte Programme absichtlich aus. Wer das mit einem anderen User-Agent umgeht, kann seinen Account verlieren. Vorher die Regeln des Indexers lesen.
+
+## Limits
+
+Pro Indexer einstellbar, leer = kein Limit:
+
+- **API-Abfragen** und **Downloads in 24 Stunden** (gleitend). Ist das Limit erreicht, antwortet der Proxy mit HTTP 429 und `Retry-After`. Der Indexer bekommt davon nichts mit.
+- **Anfragen pro Minute** (Suche und Downloads zusammen). Der Proxy hält Anfragen bis zu 20 Sekunden zurück und lehnt erst dann ab.
+- Meldet der **Indexer selbst** ein Limit (HTTP 429 oder Newznab-Fehler 500/501), pausiert der Proxy ihn für die genannte Zeit, ohne Angabe 5 Minuten. API-Abfragen und Downloads pausieren getrennt. *Pause aufheben* beendet das vorzeitig.
+
+Viele Indexer setzen ihre Zähler zu einer festen Uhrzeit zurück. Der Proxy zählt gleitend und ist dadurch eher zu vorsichtig.
+
+## Cache
+
+| Was | Voreinstellung |
+|---|---|
+| Suchergebnisse | 15 Minuten |
+| Neueste Einträge (RSS-Abgleich), Suche ohne Treffer | 5 Minuten |
+| NZBs | 7 Tage, zusammen höchstens 1 GB (komprimiert), die ältesten fliegen zuerst |
+
+Treffer aus dem Cache erreichen den Indexer nicht und zählen nicht gegen die Limits. Gleiche Anfragen zur selben Zeit gehen nur einmal hinaus. Fehler werden nie gespeichert. *Cache leeren* steht unter *Einstellungen*. Die Dateien liegen in `data/cache/`.
 
 ## Verhalten
 
 - **Download-Links** in den Ergebnissen zeigen auf den Proxy und sind signiert. Der API-Key des Indexers steht nicht darin. Wer einen Link hat, kann das NZB ohne weiteren Key laden.
-- **Caps** werden 24 Stunden gecacht und auch dann ausgeliefert, wenn der Indexer nicht erreichbar ist.
+- **Caps** werden 24 Stunden gecacht und auch dann ausgeliefert, wenn der Indexer nicht erreichbar oder das Limit erreicht ist.
 - **Fehler und Limits** des Indexers (z. B. HTTP 429 mit `Retry-After`) kommen unverändert beim Client an.
 - **Interne Adressen:** Links und Weiterleitungen eines Indexers ins eigene Netz werden blockiert, außer der Indexer selbst liegt dort.
 - **Protokoll:** die letzten 2000 Anfragen, ohne API-Keys.

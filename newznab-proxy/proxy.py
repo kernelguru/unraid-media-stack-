@@ -10,6 +10,7 @@ Umgebung (jede Variable geht auch als <NAME>_FILE mit Pfad zu einer Datei):
   PUBLIC_URL (z. B. http://192.168.1.10:5077) · PROWLARR_URL · PROWLARR_API_KEY
 """
 import base64
+import email.utils
 import hashlib
 import hmac
 import html
@@ -29,19 +30,27 @@ import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 MAX_BODY = 200 * 1024 * 1024
 CAPS_TTL = 24 * 3600
 SESSION_TTL = 30 * 86400
 LOG_KEEP = 2000
 KEY_MARK = "__APIKEY__"
-UA_MODES = ("sabnzbd", "nzbget", "custom", "client")
+UA_MODES = ("sabnzbd", "nzbget", "prowlarr", "sonarr", "custom", "client")
+SEARCH_TYPES = {"search", "tvsearch", "tv-search", "movie", "music", "audio-search", "book", "book-search"}
+NO_TERM = {"t", "cat", "limit", "offset", "extended", "attrs", "o", "maxage", "minsize", "maxsize",
+           "group", "sort", "password", "dl", "del", "num"}      # ohne weitere Angaben: neueste Einträge
+MAX_WAIT = 20                          # so lange darf eine Anfrage auf das Minutenlimit warten
+PAUSE_DEFAULT = 300                    # Pause, wenn der Indexer ein Limit ohne Retry-After meldet
+DAY = 86400
 RESERVED = {"ui", "ping", "api", "static", "favicon.ico"}
 DEFAULTS = {
     "sabnzbd_version": "5.2.0", "nzbget_version": "26.3",
     "search_mode": "sabnzbd", "search_custom": "",
     "grab_mode": "sabnzbd", "grab_custom": "",
+    "prowlarr_version": "3.2.1.5871", "sonarr_version": "4.0.20.3014", "arr_system": "alpine 3.24.4",
     "timeout": 60,
+    "cache_search_min": 15, "cache_rss_min": 5, "cache_nzb_days": 7, "cache_nzb_mb": 1024,   # 0 = aus
 }
 
 
@@ -79,8 +88,11 @@ class Store:
             enabled INTEGER NOT NULL DEFAULT 1,
             search_mode TEXT NOT NULL DEFAULT '', search_custom TEXT NOT NULL DEFAULT '',
             grab_mode TEXT NOT NULL DEFAULT '', grab_custom TEXT NOT NULL DEFAULT '');
-          CREATE TABLE IF NOT EXISTS caps(
-            indexer INTEGER, variant TEXT, ts REAL, ctype TEXT, body BLOB, PRIMARY KEY(indexer, variant));
+          DROP TABLE IF EXISTS caps;
+          CREATE TABLE IF NOT EXISTS cache(
+            file TEXT PRIMARY KEY, indexer INTEGER, class TEXT, ts REAL, headers TEXT, size INTEGER);
+          CREATE TABLE IF NOT EXISTS hits(indexer INTEGER, class TEXT, ts REAL);
+          CREATE INDEX IF NOT EXISTS hits_ix ON hits(indexer, ts);
           CREATE TABLE IF NOT EXISTS log(
             id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, indexer INTEGER, name TEXT, kind TEXT,
             query TEXT, ua TEXT, client TEXT, client_ua TEXT, status INTEGER, ms INTEGER,
@@ -89,6 +101,12 @@ class Store:
             indexer INTEGER, day TEXT, search INTEGER DEFAULT 0, grab INTEGER DEFAULT 0,
             errors INTEGER DEFAULT 0, PRIMARY KEY(indexer, day));
         """)
+        for table, cols in (("indexers", ("limit_api", "limit_grab", "limit_minute")),
+                            ("stats", ("saved_api", "saved_grab"))):
+            have = {r["name"] for r in self.q(f"PRAGMA table_info({table})")}
+            for col in cols:
+                if col not in have:
+                    self.q(f"ALTER TABLE {table} ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
 
     def q(self, sql, *args):
         with self.lock:
@@ -118,10 +136,13 @@ class Store:
                  client_ua[:200], status, ms, size, note[:300]))
             if cur.lastrowid % 50 == 0:
                 self.db.execute("DELETE FROM log WHERE id <= ?", (cur.lastrowid - LOG_KEEP,))
-            if note.startswith("Cache"):
+            if note.startswith("Limit im Proxy"):
                 return
-            col = "grab" if kind == "grab" else "search"
-            bad = int(status == 0 or status >= 400 or note.startswith("Newznab"))
+            if note.startswith("Cache"):
+                col = "saved_grab" if kind == "grab" else "saved_api"
+            else:
+                col = "grab" if kind == "grab" else "search"
+            bad = int(col in ("search", "grab") and (status == 0 or status >= 400 or note.startswith("Newznab")))
             self.db.execute(
                 f"INSERT INTO stats(indexer,day,{col},errors) VALUES(?,?,1,?) ON CONFLICT(indexer,day)"
                 f" DO UPDATE SET {col}={col}+1, errors=errors+excluded.errors",
@@ -134,6 +155,8 @@ def ua_from(mode, custom, cfg, client_ua):
         return "SABnzbd/" + cfg["sabnzbd_version"]      # wie sabnzbd/urlgrabber.py
     if mode == "nzbget":
         return "nzbget/" + cfg["nzbget_version"]        # wie daemon/connect/WebDownloader.cpp
+    if mode in ("prowlarr", "sonarr"):                  # wie NzbDrone.Common/Http/UserAgentBuilder.cs
+        return f"{mode.capitalize()}/{cfg[mode + '_version']} ({cfg['arr_system']})"
     if mode == "client":
         return clean_header(client_ua) or "newznab-proxy/" + VERSION
     return custom
@@ -347,6 +370,202 @@ def error_xml(code, text):
             f'description="{html.escape(text)}"/>\n').encode()
 
 
+# ------------------------------------------------------------------ Cache
+class Cache:
+    """Antworten der Indexer, unverändert und komprimiert als Dateien. Klassen: caps, search,
+    rss (neueste Einträge), empty (kein Treffer), grab (NZB)."""
+
+    def __init__(self, store, folder):
+        self.store, self.folder = store, folder
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        self.purge()
+
+    @staticmethod
+    def ttl(cls, cfg):
+        search, rss = cfg["cache_search_min"] * 60, cfg["cache_rss_min"] * 60
+        grab = cfg["cache_nzb_days"] * DAY if cfg["cache_nzb_mb"] else 0
+        return {"caps": CAPS_TTL, "search": search, "rss": rss, "empty": min(search, 300), "grab": grab}[cls]
+
+    @staticmethod
+    def file(ix, key):
+        return hashlib.sha256(f"{ix['id']}|{key}".encode()).hexdigest()
+
+    def get(self, ix, key, stale=False):
+        row = self.store.one("SELECT * FROM cache WHERE file=?", self.file(ix, key))
+        if not row or not (stale or 0 <= time.time() - row["ts"] < self.ttl(row["class"], self.store.settings())):
+            return None
+        try:
+            with open(os.path.join(self.folder, row["file"]), "rb") as fh:
+                return json.loads(row["headers"]), zlib.decompress(fh.read())
+        except (OSError, zlib.error):
+            return None
+
+    def put(self, ix, key, cls, headers, body):
+        cfg = self.store.settings()
+        if not self.ttl(cls, cfg):
+            return
+        packed, name = zlib.compress(body, 6), self.file(ix, key)
+        if cls == "grab" and len(packed) > cfg["cache_nzb_mb"] << 20:
+            return
+        tmp = os.path.join(self.folder, f"{name}.{secrets.token_hex(4)}.tmp")
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(packed)
+            os.replace(tmp, os.path.join(self.folder, name))
+        except OSError as exc:                          # volle Platte darf keine Anfrage scheitern lassen
+            print(f"Cache: {exc}", file=sys.stderr, flush=True)
+            self.unlink(tmp)
+            return
+        keep = {k: v for k, v in headers.items()
+                if k.lower() in ("content-type", "content-disposition") or k.lower().startswith("x-dnzb-")}
+        self.store.q("INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?,?)", name, ix["id"], cls, time.time(),
+                     json.dumps(keep), len(packed))
+        self.purge()
+
+    @staticmethod
+    def unlink(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+    def drop(self, rows):
+        for row in rows:
+            self.store.q("DELETE FROM cache WHERE file=?", row["file"])
+            self.unlink(os.path.join(self.folder, row["file"]))
+
+    def purge(self):
+        """Abgelaufenes löschen (Caps bleiben als Reserve), dann die ältesten NZBs über der Größengrenze."""
+        cfg, now = self.store.settings(), time.time()
+        for cls in ("search", "rss", "empty", "grab"):
+            self.drop(self.store.q("SELECT file FROM cache WHERE class=? AND ts<=?", cls, now - self.ttl(cls, cfg)))
+        with self.store.lock:
+            total, over = 0, []
+            for row in self.store.q("SELECT file,size FROM cache WHERE class='grab' ORDER BY ts DESC"):
+                total += row["size"]
+                if total > cfg["cache_nzb_mb"] << 20:
+                    over.append(row)
+        self.drop(over)
+
+    def clear(self, ident=None, keep_grabs=False):
+        self.drop(self.store.q("SELECT file FROM cache WHERE (? IS NULL OR indexer=?) AND (?=0 OR class<>'grab')",
+                               ident, ident, int(keep_grabs)))
+
+    def usage(self):
+        row = self.store.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) size FROM cache WHERE class='grab'")
+        return {"nzbs": row["n"], "bytes": row["size"]}
+
+
+def cache_class(kind, params, body):
+    """Klasse für eine gültige Antwort, sonst None (= nicht speichern)."""
+    if kind == "caps":
+        return "caps" if b"categor" in body else None
+    if kind == "grab":
+        return "grab" if b"<nzb" in body[:4096].lower() else None
+    if b"<rss" not in body[:4096].lower() and body.lstrip()[:1] != b"{":
+        return None
+    if not re.search(rb"<item\b|\"item\"\s*:\s*[\[{]\s*[\"{]", body):
+        return "empty"
+    return "search" if any(v and k.lower() not in NO_TERM for k, v in params) else "rss"
+
+
+def cache_key(kind, params):
+    t = next((v for k, v in params if k.lower() == "t"), "").lower()
+    if kind == "search" and t not in SEARCH_TYPES:      # details, cartadd, user …
+        return None
+    return kind + "|" + urllib.parse.urlencode(sorted((k.lower(), v) for k, v in params if v))
+
+
+# ------------------------------------------------------------------ Limits
+class Limited(Exception):
+    def __init__(self, text, wait):
+        super().__init__(text)
+        self.wait = max(1, int(wait) + 1)
+
+
+def duration(seconds):
+    minutes = max(1, round(seconds / 60))
+    return f"{minutes} Min." if minutes < 90 else f"{round(minutes / 60)} Std."
+
+
+class Limits:
+    """Zählt jede Anfrage, die wirklich zum Indexer geht (gleitende 24 Stunden bzw. 60 Sekunden)."""
+
+    def __init__(self, store):
+        self.store = store
+
+    @staticmethod
+    def cls(kind):
+        return "grab" if kind == "grab" else "api"
+
+    def pause(self, ix, cls, seconds):
+        self.store.put(f"pause:{ix['id']}:{cls}", time.time() + min(DAY, max(1, seconds)))
+
+    def paused(self, ident, cls):
+        return max(0, (self.store.get(f"pause:{ident}:{cls}") or 0) - time.time())
+
+    def resume(self, ident):
+        self.store.q("DELETE FROM kv WHERE k IN (?,?)", f"pause:{ident}:api", f"pause:{ident}:grab")
+
+    def take(self, ix, kind):
+        """Reserviert einen Platz, wartet bei Bedarf kurz oder wirft Limited."""
+        cls, deadline = self.cls(kind), time.time() + MAX_WAIT
+        while True:
+            with self.store.lock:
+                now = time.time()
+                left = self.paused(ix["id"], cls)
+                if left:
+                    raise Limited(f"Indexer hat ein Limit gemeldet, Pause noch {duration(left)}", left)
+                self.store.q("DELETE FROM hits WHERE ts<=?", now - DAY)
+                limit = ix["limit_" + cls]
+                if limit:
+                    row = self.store.one("SELECT ts FROM hits WHERE indexer=? AND class=? ORDER BY ts DESC"
+                                         " LIMIT 1 OFFSET ?", ix["id"], cls, limit - 1)
+                    if row:
+                        left = row["ts"] + DAY - now
+                        what = "Downloads" if cls == "grab" else "API-Abfragen"
+                        raise Limited(f"{limit} {what} in 24 Stunden erreicht, frei in {duration(left)}", left)
+                wait = 0
+                if ix["limit_minute"]:
+                    row = self.store.one("SELECT ts FROM hits WHERE indexer=? AND ts>? ORDER BY ts DESC"
+                                         " LIMIT 1 OFFSET ?", ix["id"], now - 60, ix["limit_minute"] - 1)
+                    wait = row["ts"] + 60 - now if row else 0
+                if wait <= 0:
+                    self.store.q("INSERT INTO hits VALUES(?,?,?)", ix["id"], cls, now)
+                    return
+            if now + wait > deadline:
+                raise Limited(f"{ix['limit_minute']} Anfragen pro Minute erreicht", wait)
+            time.sleep(wait + 0.05)
+
+    def learn(self, ix, kind, status, headers, note):
+        """Meldet der Indexer selbst ein Limit, fragt der Proxy so lange nicht weiter an."""
+        code = re.match(r"Newznab (50[01]):", note)
+        if status != 429 and not code:
+            return
+        cls = {"500": "api", "501": "grab"}[code.group(1)] if code else self.cls(kind)
+        raw, seconds = (headers.get("Retry-After") or "").strip(), PAUSE_DEFAULT
+        if raw.isascii() and raw.isdigit():
+            seconds = int(raw[:9])
+        elif raw:
+            try:
+                seconds = email.utils.parsedate_to_datetime(raw).timestamp() - time.time()
+            except (TypeError, ValueError):
+                pass
+        self.pause(ix, cls, seconds)
+
+    def usage(self, ix):
+        out, now = {}, time.time()
+        for cls in ("api", "grab"):
+            limit = ix["limit_" + cls]
+            used = self.store.one("SELECT COUNT(*) n FROM hits WHERE indexer=? AND class=? AND ts>?",
+                                  ix["id"], cls, now - DAY)["n"]
+            free = self.store.one("SELECT ts FROM hits WHERE indexer=? AND class=? AND ts>? ORDER BY ts DESC"
+                                  " LIMIT 1 OFFSET ?", ix["id"], cls, now - DAY, limit - 1) if limit else None
+            out[cls] = {"used": used, "limit": limit, "free_at": free["ts"] + DAY if free else None,
+                        "paused_until": (now + self.paused(ix["id"], cls)) if self.paused(ix["id"], cls) else None}
+        return out
+
+
 # ------------------------------------------------------------------ Anwendung
 class App:
     def __init__(self, data_dir):
@@ -369,6 +588,9 @@ class App:
             self.password = secrets.token_urlsafe(12)
             self.store.put("password", self.password)
             print(f"Kein ADMIN_PASS gesetzt. Login: {self.user} / {self.password}", flush=True)
+        self.cache = Cache(self.store, os.path.join(data_dir, "cache"))
+        self.limits = Limits(self.store)
+        self.running, self.run_lock = {}, threading.Lock()
         self.fails = {}
         self.fail_lock = threading.Lock()
 
@@ -409,64 +631,95 @@ class App:
         kind = "grab" if t in ("get", "getnzb") else "caps" if t == "caps" else "search"
         params = [(k, v) for k, v in params if k.lower() != "apikey"]
         shown = urllib.parse.unquote_plus(urllib.parse.urlencode(params))
-        cfg = self.store.settings()
-        ua = pick_ua(ix, "grab" if kind == "grab" else "search", cfg, client_ua)
-        variant = next((v for k, v in params if k == "o"), "xml")
-        cached = self.store.one("SELECT * FROM caps WHERE indexer=? AND variant=?", ix["id"], variant) \
-            if kind == "caps" else None
-
-        def from_cache(note):
-            self.store.record(ix, kind, shown, "", client, client_ua, 200, 0, len(cached["body"]), note)
-            return 200, {"Content-Type": cached["ctype"]}, cached["body"], {"cached": True, "ua": ua, "ms": 0}
-
-        if cached and not fresh and time.time() - cached["ts"] < CAPS_TTL:
-            return from_cache("Cache")
-        if ix["apikey"]:
-            params.append(("apikey", ix["apikey"]))
-        url = ix["url"] + ix["api_path"] + "?" + urllib.parse.urlencode(params)
-        start = time.time()
-        try:
-            status, headers, body = fetch(url, ua, self.own_host(ix), cfg["timeout"])
-        except UpstreamError as exc:
-            ms = int((time.time() - start) * 1000)
-            self.store.record(ix, kind, shown, ua, client, client_ua, 0, ms, 0, str(exc))
-            if cached and not fresh:
-                return from_cache("Cache (Indexer nicht erreichbar)")
-            return (504 if exc.timeout else 502), {"Content-Type": "application/xml; charset=utf-8"}, \
-                error_xml(900, str(exc)), {"error": str(exc), "ua": ua, "ms": ms}
-        ms = int((time.time() - start) * 1000)
-        note = newznab_error(body)
-        self.store.record(ix, kind, shown, ua, client, client_ua, status, ms, len(body), note)
-        out = self.pass_headers(headers, kind)
-        info = {"ua": ua, "ms": ms, "error": note, "cached": False}
+        full = params + ([("apikey", ix["apikey"])] if ix["apikey"] else [])
+        url = ix["url"] + ix["api_path"] + "?" + urllib.parse.urlencode(full)
+        status, headers, body, info = self.ask(ix, kind, params, cache_key(kind, params), url, shown,
+                                               client, client_ua, fresh)
         if kind != "grab":
             body, info["links"] = rewrite(body, ix, lambda u: make_link(self.secret, base, ix, u))
-        if kind == "caps" and status == 200 and not note and b"categor" in body:
-            self.store.q("INSERT OR REPLACE INTO caps VALUES(?,?,?,?,?)", ix["id"], variant, time.time(),
-                         out.get("Content-Type", "application/xml"), body)
-        return status, out, body, info
+        return status, headers, body, info
 
     def grab(self, ix, token, client, client_ua):
         url = open_link(self.secret, ix, token)
         if url is None:
             return 403, {"Content-Type": "application/xml"}, error_xml(100, "Ungültiger Download-Link")
-        cfg = self.store.settings()
-        ua = pick_ua(ix, "grab", cfg, client_ua)
         parts = urllib.parse.urlsplit(url)
-        shown = f"{parts.hostname}{parts.path}"
+        shown, key = f"{parts.hostname}{parts.path}", "link|" + url
         if ix["apikey"]:
-            shown = shown.replace(ix["apikey"], "***")
+            shown, key = shown.replace(ix["apikey"], "***"), key.replace(ix["apikey"], KEY_MARK)
+        return self.ask(ix, "grab", [], key, url, shown, client, client_ua)[:3]
+
+    def ask(self, ix, kind, params, key, url, shown, client, client_ua, fresh=False):
+        """Cache, dann Limit, dann Indexer. Gleiche Anfragen zur selben Zeit gehen nur einmal hinaus."""
+        def record(status, ms, size, note, ua=""):
+            self.store.record(ix, kind, shown, ua, client, client_ua, status, ms, size, note)
+
+        def cached(note, stale=False):
+            hit = self.cache.get(ix, key, stale) if key and not fresh else None
+            if hit:
+                record(200, 0, len(hit[1]), note)
+                return 200, hit[0], hit[1], {"cached": True, "ua": "", "ms": 0, "error": ""}
+
+        hit = cached("Cache")
+        if hit:
+            return hit
+        if not key or fresh:
+            return self.exchange(ix, kind, params, key, url, client_ua, record, cached)
+        flight = (ix["id"], key)
+        with self.run_lock:
+            job = self.running.get(flight)
+            leader = job is None
+            if leader:
+                job = self.running[flight] = {"done": threading.Event(), "result": None}
+        if not leader:
+            job["done"].wait(self.store.settings()["timeout"] + MAX_WAIT + 10)
+            if job["result"]:
+                status, headers, body, info = job["result"]
+                record(status, 0, len(body), "Cache (gleichzeitige Anfrage)")
+                return status, dict(headers), body, {**info, "cached": True}
+            return self.exchange(ix, kind, params, key, url, client_ua, record, cached)
+        try:
+            # Eine gleiche Anfrage kann zwischen Cache-Blick und Anmeldung fertig geworden sein
+            job["result"] = cached("Cache") or \
+                self.exchange(ix, kind, params, key, url, client_ua, record, cached)
+            return job["result"]
+        finally:
+            with self.run_lock:
+                self.running.pop(flight, None)
+            job["done"].set()
+
+    def exchange(self, ix, kind, params, key, url, client_ua, record, cached):
+        xml = {"Content-Type": "application/xml; charset=utf-8"}
+        cfg = self.store.settings()
+        ua = pick_ua(ix, "grab" if kind == "grab" else "search", cfg, client_ua)
+        try:
+            self.limits.take(ix, kind)
+        except Limited as exc:
+            hit = kind == "caps" and cached("Cache (Limit erreicht)", True)
+            if hit:
+                return hit
+            text = f"Limit im Proxy: {exc}"
+            body = error_xml(501 if kind == "grab" else 500, text)
+            record(429, 0, len(body), text)
+            return 429, {**xml, "Retry-After": str(exc.wait)}, body, {"error": text, "ua": ua, "ms": 0}
         start = time.time()
         try:
             status, headers, body = fetch(url, ua, self.own_host(ix), cfg["timeout"])
         except UpstreamError as exc:
-            self.store.record(ix, "grab", shown, ua, client, client_ua, 0,
-                              int((time.time() - start) * 1000), 0, str(exc))
-            return (504 if exc.timeout else 502), {"Content-Type": "application/xml; charset=utf-8"}, \
-                error_xml(900, str(exc))
-        self.store.record(ix, "grab", shown, ua, client, client_ua, status,
-                          int((time.time() - start) * 1000), len(body), newznab_error(body))
-        return status, self.pass_headers(headers, "grab"), body
+            ms = int((time.time() - start) * 1000)
+            record(0, ms, 0, str(exc), ua)
+            hit = kind == "caps" and cached("Cache (Indexer nicht erreichbar)", True)
+            return hit or ((504 if exc.timeout else 502), xml, error_xml(900, str(exc)),
+                           {"error": str(exc), "ua": ua, "ms": ms})
+        ms = int((time.time() - start) * 1000)
+        note = newznab_error(body)
+        record(status, ms, len(body), note, ua)
+        self.limits.learn(ix, kind, status, headers, note)
+        out = self.pass_headers(headers, kind)
+        cls = cache_class(kind, params, body) if key and status == 200 and not note else None
+        if cls:
+            self.cache.put(ix, key, cls, out, body)
+        return status, out, body, {"ua": ua, "ms": ms, "error": note, "cached": False}
 
     @staticmethod
     def own_host(ix):
@@ -486,15 +739,16 @@ class App:
     # --- Verwaltung ---
     def indexer_view(self, ix, base):
         day = self.store.one("SELECT * FROM stats WHERE indexer=? AND day=?", ix["id"], time.strftime("%Y-%m-%d"))
-        last = self.store.one("SELECT ts,status,note FROM log WHERE indexer=? AND note NOT LIKE 'Cache%'"
+        last = self.store.one("SELECT ts,status,note FROM log WHERE indexer=? AND note NOT LIKE 'Cache%' AND note NOT LIKE 'Limit im Proxy%'"
                               " ORDER BY id DESC LIMIT 1", ix["id"])
         cfg = self.store.settings()
         view = {k: ix[k] for k in ("id", "name", "slug", "url", "api_path", "enabled", "search_mode",
-                                   "search_custom", "grab_mode", "grab_custom")}
+                                   "search_custom", "grab_mode", "grab_custom", "limit_api", "limit_grab", "limit_minute")}
         view.update(has_key=bool(ix["apikey"]), proxy_url=f"{base}/{ix['slug']}",
                     search_ua=pick_ua(ix, "search", cfg, "(vom Client)"),
                     grab_ua=pick_ua(ix, "grab", cfg, "(vom Client)"),
-                    today={k: day[k] if day else 0 for k in ("search", "grab", "errors")},
+                    today={k: day[k] if day else 0 for k in ("search", "grab", "errors", "saved_api", "saved_grab")},
+                    usage=self.limits.usage(ix),
                     last=dict(last) if last else None)
         return view
 
@@ -531,11 +785,16 @@ class App:
         row = [name, slug, url, path, key, int(bool(data.get("enabled", True)))]
         for purpose in ("search", "grab"):
             row += self.check_ua(data.get(purpose + "_mode") or "", data.get(purpose + "_custom"), True)
-        cols = "name slug url api_path apikey enabled search_mode search_custom grab_mode grab_custom".split()
+        for key_, label in (("limit_api", "API-Abfragen"), ("limit_grab", "Downloads"), ("limit_minute", "Anfragen")):
+            row.append(self.number(data.get(key_) or 0, 0, 1_000_000, f"Limit für {label}"))
+        cols = ("name slug url api_path apikey enabled search_mode search_custom grab_mode grab_custom"
+                " limit_api limit_grab limit_minute").split()
         try:
             if old:
                 self.store.q(f"UPDATE indexers SET {','.join(c + '=?' for c in cols)} WHERE id=?", *row, ident)
-                self.store.q("DELETE FROM caps WHERE indexer=?", ident)
+                if (url, path, key) != (old["url"], old["api_path"], old["apikey"]):
+                    self.cache.clear(ident, keep_grabs=(url == old["url"]))
+                    self.limits.resume(ident)
             else:
                 self.store.q(f"INSERT INTO indexers({','.join(cols)}) VALUES({','.join('?' * len(cols))})", *row)
         except sqlite3.IntegrityError as exc:
@@ -553,9 +812,19 @@ class App:
             raise UserError("Eigener User-Agent ist leer")
         return [mode, custom]
 
+    @staticmethod
+    def number(value, low, high, label):
+        try:
+            value = int(value)
+        except (TypeError, ValueError) as exc:
+            raise UserError(f"{label}: bitte eine ganze Zahl eintragen") from exc
+        if not low <= value <= high:
+            raise UserError(f"{label}: erlaubt sind {low} bis {high}")
+        return value
+
     def save_settings(self, data):
         cfg = self.store.settings()
-        for key in ("sabnzbd_version", "nzbget_version"):
+        for key in ("sabnzbd_version", "nzbget_version", "prowlarr_version", "sonarr_version"):
             val = str(data.get(key, cfg[key])).strip()
             if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,30}", val):
                 raise UserError("Version ist ungültig, z. B. 5.2.0")
@@ -563,11 +832,17 @@ class App:
         for p in ("search", "grab"):
             cfg[p + "_mode"], cfg[p + "_custom"] = self.check_ua(
                 data.get(p + "_mode", cfg[p + "_mode"]), data.get(p + "_custom", cfg[p + "_custom"]))
-        try:
-            cfg["timeout"] = min(300, max(5, int(data.get("timeout", cfg["timeout"]))))
-        except (TypeError, ValueError) as exc:
-            raise UserError("Zeitlimit muss eine Zahl sein") from exc
+        system = str(data.get("arr_system", cfg["arr_system"])).strip()
+        if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z .+_-]{0,60}", system):
+            raise UserError("System ist ungültig, z. B. alpine 3.24.4")
+        cfg["arr_system"] = system
+        for key, low, high, label in (
+                ("timeout", 5, 300, "Zeitlimit"), ("cache_search_min", 0, 1440, "Suche im Cache"),
+                ("cache_rss_min", 0, 1440, "Neueste Einträge im Cache"), ("cache_nzb_days", 0, 365, "NZBs im Cache"),
+                ("cache_nzb_mb", 0, 100_000, "Größe des NZB-Cache")):
+            cfg[key] = self.number(data.get(key, cfg[key]), low, high, label)
         self.store.put("settings", cfg)
+        self.cache.purge()
 
     def test(self, ix, base):
         """Caps ohne Cache, eine Suche ohne Suchbegriff (= neueste Einträge). Kostet zwei API-Abfragen."""
@@ -754,12 +1029,15 @@ class Handler(BaseHTTPRequestHandler):
             rows = store.q("SELECT * FROM indexers ORDER BY name COLLATE NOCASE")
             return self.send_json({
                 "version": VERSION, "api_key": store.get("api_key"), "key_fixed": app.key_fixed,
-                "prowlarr": all(app.prowlarr), "settings": store.settings(),
+                "prowlarr": all(app.prowlarr), "settings": store.settings(), "cache": app.cache.usage(),
                 "indexers": [app.indexer_view(r, self.base()) for r in rows]})
         if path == ["log"] and method == "GET":
             return self.send_json([dict(r) for r in store.q("SELECT * FROM log ORDER BY id DESC LIMIT 200")])
         if path == ["log"] and method == "DELETE":
             store.q("DELETE FROM log")
+            return self.send_json({"ok": True})
+        if path == ["cache"] and method == "DELETE":
+            app.cache.clear()
             return self.send_json({"ok": True})
         if path == ["settings"] and method == "PUT":
             app.save_settings(data)
@@ -779,11 +1057,16 @@ class Handler(BaseHTTPRequestHandler):
             if len(path) == 2 and method == "PUT":
                 return self.send_json(app.indexer_view(app.save_indexer(data, ident), self.base()))
             if len(path) == 2 and method == "DELETE":
-                for table, col in (("indexers", "id"), ("caps", "indexer"), ("stats", "indexer")):
+                for table, col in (("indexers", "id"), ("hits", "indexer"), ("stats", "indexer")):
                     store.q(f"DELETE FROM {table} WHERE {col}=?", ident)
+                app.cache.clear(ident)
+                app.limits.resume(ident)
                 return self.send_json({"ok": True})
             if path[2:] == ["test"] and method == "POST":
                 return self.send_json({"steps": app.test(ix, self.base())})
+            if path[2:] == ["resume"] and method == "POST":
+                app.limits.resume(ident)
+                return self.send_json({"ok": True})
             if path[2:] == ["prowlarr"] and method == "POST":
                 return self.send_json({"text": app.to_prowlarr(ix, self.base())})
         return self.send_json({"error": "Nicht gefunden"}, 404)
@@ -808,6 +1091,7 @@ PAGE = r"""<!DOCTYPE html>
   header { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
   h1 { font-size:22px; margin:0; flex:1; }
   h2 { font-size:16px; margin:0; overflow-wrap:anywhere; }
+  h2.gap { margin-top:24px; }
   .muted { color:var(--muted); font-size:13px; }
   [hidden] { display:none !important; }
   nav { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:16px; }
@@ -856,7 +1140,7 @@ PAGE = r"""<!DOCTYPE html>
     <header><h1>Newznab-Proxy</h1><button id="logout">Abmelden</button></header>
     <nav>
       <button data-tab="indexers" class="on">Indexer</button>
-      <button data-tab="agent">User-Agent</button>
+      <button data-tab="agent">Einstellungen</button>
       <button data-tab="log">Protokoll</button>
     </nav>
 
@@ -881,6 +1165,13 @@ PAGE = r"""<!DOCTYPE html>
           <div data-ua="search" data-inherit="1"></div>
           <div data-ua="grab" data-inherit="1"></div>
         </div>
+        <h2>Limits</h2>
+        <p class="muted">Leer = kein Limit. Gezählt wird nur, was wirklich zum Indexer geht.</p>
+        <div class="two">
+          <label><span>API-Abfragen in 24 Stunden</span><input name="limit_api" type="number" min="0" inputmode="numeric"></label>
+          <label><span>Downloads in 24 Stunden</span><input name="limit_grab" type="number" min="0" inputmode="numeric"></label>
+          <label><span>Anfragen pro Minute</span><input name="limit_minute" type="number" min="0" inputmode="numeric"></label>
+        </div>
         <label class="check"><input type="checkbox" name="enabled"><span>Aktiv</span></label>
         <p class="err" role="alert"></p>
         <div class="row"><button class="primary">Speichern</button><button type="button" id="cancel">Abbrechen</button></div>
@@ -889,16 +1180,29 @@ PAGE = r"""<!DOCTYPE html>
 
     <section id="tab-agent" hidden>
       <form id="settings" class="card">
-        <h2>Vorgabe für alle Indexer</h2>
+        <h2>User-Agent für alle Indexer</h2>
         <p class="muted">Jeder Indexer kann davon abweichen. „Suche“ gilt auch für Caps und die Liste der neuesten Einträge.</p>
         <div class="two">
           <div data-ua="search"></div>
           <div data-ua="grab"></div>
           <label><span>SABnzbd-Version</span><input name="sabnzbd_version" required></label>
           <label><span>NZBGet-Version</span><input name="nzbget_version" required></label>
-          <label><span>Zeitlimit in Sekunden</span><input name="timeout" type="number" min="5" max="300" required></label>
+          <label><span>Prowlarr-Version</span><input name="prowlarr_version" required></label>
+          <label><span>Sonarr-Version</span><input name="sonarr_version" required></label>
+          <label><span>System bei Prowlarr und Sonarr</span><input name="arr_system" autocapitalize="none" required></label>
         </div>
         <p class="muted">Gesendet wird: Suche <code id="pv-search"></code>, Download <code id="pv-grab"></code></p>
+        <h2 class="gap">Cache</h2>
+        <p class="muted">Gleiche Anfragen beantwortet der Proxy selbst. 0 schaltet den jeweiligen Cache aus.</p>
+        <div class="two">
+          <label><span>Suchergebnisse (Minuten)</span><input name="cache_search_min" type="number" min="0" max="1440" required></label>
+          <label><span>Neueste Einträge (Minuten)</span><input name="cache_rss_min" type="number" min="0" max="1440" required></label>
+          <label><span>NZBs aufheben (Tage)</span><input name="cache_nzb_days" type="number" min="0" max="365" required></label>
+          <label><span>Platz für NZBs (MB)</span><input name="cache_nzb_mb" type="number" min="0" max="100000" required></label>
+        </div>
+        <div class="row"><span class="muted grow" id="cacheinfo"></span><button type="button" id="clearcache">Cache leeren</button></div>
+        <h2 class="gap">Verbindung</h2>
+        <label><span>Zeitlimit in Sekunden</span><input name="timeout" type="number" min="5" max="300" required></label>
         <p class="err" role="alert"></p>
         <button class="primary">Speichern</button>
       </form>
@@ -913,7 +1217,7 @@ PAGE = r"""<!DOCTYPE html>
 <div id="toast" role="status" hidden></div>
 <script>
 const $ = s => document.querySelector(s);
-const MODES = { sabnzbd: 'SABnzbd', nzbget: 'NZBGet', custom: 'Eigener Text', client: 'Vom Client übernehmen' };
+const MODES = { sabnzbd: 'SABnzbd', nzbget: 'NZBGet', prowlarr: 'Prowlarr', sonarr: 'Sonarr', custom: 'Eigener Text', client: 'Vom Client übernehmen' };
 const KINDS = { caps: 'Caps', search: 'Suche', grab: 'Download' };
 let S = null, editing = null, keyShown = false;
 const results = {};                          // Testergebnisse überstehen das Neuzeichnen der Karten
@@ -969,18 +1273,22 @@ function values(form) {
 function fill(form, data) {
   for (const f of form.elements) {
     if (!f.name) continue;
-    if (f.type === 'checkbox') f.checked = !!data[f.name]; else f.value = data[f.name] ?? '';
+    if (f.type === 'checkbox') f.checked = !!data[f.name]; else f.value = f.name.startsWith('limit_') ? data[f.name] || '' : data[f.name] ?? '';
     if (f.tagName === 'SELECT') f.onchange();
   }
 }
 function preview() {
   const d = values($('#settings'));
   for (const p of ['search', 'grab'])
-    $('#pv-' + p).textContent = { sabnzbd: 'SABnzbd/' + d.sabnzbd_version, nzbget: 'nzbget/' + d.nzbget_version, custom: d[p + '_custom'] || '–', client: '(vom Client)' }[d[p + '_mode']] || '';
+    $('#pv-' + p).textContent = { sabnzbd: 'SABnzbd/' + d.sabnzbd_version, nzbget: 'nzbget/' + d.nzbget_version, prowlarr: `Prowlarr/${d.prowlarr_version} (${d.arr_system})`, sonarr: `Sonarr/${d.sonarr_version} (${d.arr_system})`, custom: d[p + '_custom'] || '–', client: '(vom Client)' }[d[p + '_mode']] || '';
 }
 $('#settings').oninput = preview;
 
 function renderKey() { $('#key').textContent = keyShown ? S.api_key : '•'.repeat(16); $('#showkey').textContent = keyShown ? 'Verbergen' : 'Anzeigen'; $('#newkey').hidden = S.key_fixed; }
+const clock = ts => new Date(ts * 1000).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+function usage(u, one, many) {
+  return `${u.used}${u.limit ? ' von ' + u.limit : ''} ${(u.limit || u.used) === 1 ? one : many}` + (u.free_at ? ` (Limit erreicht, frei ab ${clock(u.free_at)})` : '');
+}
 function card(ix) {
   const bad = ix.last && (ix.last.status === 0 || ix.last.status >= 400 || ix.last.note);
   const state = !ix.enabled ? 'deaktiviert' : !ix.last ? 'noch keine Anfrage' : bad ? (ix.last.note || 'HTTP ' + ix.last.status) : 'letzte Anfrage in Ordnung';
@@ -1009,11 +1317,18 @@ function card(ix) {
   add('Indexer', ix.url + ix.api_path + (ix.has_key ? '' : ' (kein API-Key)'));
   add('Suche als', el('code', { textContent: ix.search_ua }));
   add('Download als', el('code', { textContent: ix.grab_ua }));
-  add('Heute', `${ix.today.search} API-Abfragen, ${ix.today.grab} Downloads, ${ix.today.errors} Fehler`);
+  add('Letzte 24 Std.', el('div', { textContent: usage(ix.usage.api, 'API-Abfrage', 'API-Abfragen') }), el('div', { textContent: usage(ix.usage.grab, 'Download', 'Downloads') }));
+  if (ix.limit_minute) add('Pro Minute', `höchstens ${ix.limit_minute} Anfragen`);
+  add('Heute gespart', `${ix.today.saved_api} API-Abfragen, ${ix.today.saved_grab} Downloads`);
+  add('Fehler heute', String(ix.today.errors));
+  const paused = [['api', 'API-Abfragen'], ['grab', 'Downloads']].filter(([c]) => ix.usage[c].paused_until);
+  const go = el('button', { textContent: 'Pause aufheben', hidden: !paused.length });
+  go.onclick = () => run(go, async () => { await call('POST', `indexers/${ix.id}/resume`); await load(); });
+  if (paused.length) add('Pausiert', el('span', { className: 'err', textContent: paused.map(([c, l]) => `${l} bis ${clock(ix.usage[c].paused_until)}`).join(', ') + ' (Indexer hat ein Limit gemeldet)' }));
   return el('div', { className: 'card' },
     el('div', { className: 'row' }, el('span', { className: 'dot ' + (!ix.enabled || !ix.last ? '' : bad ? 'bad' : 'ok') }),
       el('div', { className: 'grow' }, el('h2', { textContent: ix.name }), el('div', { className: 'muted', textContent: state }))),
-    dl, el('div', { className: 'row' }, test, pr, el('button', { textContent: 'Adresse kopieren', onclick: () => copy(ix.proxy_url) }), ed, del), out);
+    dl, el('div', { className: 'row' }, go, test, pr, el('button', { textContent: 'Adresse kopieren', onclick: () => copy(ix.proxy_url) }), ed, del), out);
 }
 async function load() {
   S = await call('GET', 'state');
@@ -1022,6 +1337,7 @@ async function load() {
   $('#list').replaceChildren(...(S.indexers.length ? S.indexers.map(card)
     : [el('div', { className: 'card' }, el('p', { className: 'muted', textContent: 'Noch kein Indexer eingetragen. Füge einen hinzu und trage danach seine Proxy-Adresse in Prowlarr ein.' }))]));
   fill($('#settings'), S.settings); preview();
+  $('#cacheinfo').textContent = `${S.cache.nzbs} NZBs gespeichert, ${(S.cache.bytes / 1048576).toFixed(1)} MB`;
 }
 function openEdit(ix) {
   editing = ix ? ix.id : null;
@@ -1038,13 +1354,14 @@ async function loadLog() {
   const rows = await call('GET', 'log');
   $('#entries').replaceChildren(...(rows.length ? rows.map(r => {
     const bad = r.status === 0 || r.status >= 400 || (r.note && !r.note.startsWith('Cache'));
+    const own = r.note && r.note.startsWith('Limit im Proxy');
     return el('div', { className: 'entry' },
       el('div', {}, el('b', { textContent: `${r.name} · ${KINDS[r.kind] || r.kind} ` }),
-        el('span', { className: bad ? 'err' : 'good', textContent: r.status ? 'HTTP ' + r.status : 'keine Antwort' }),
+        el('span', { className: bad ? 'err' : 'good', textContent: own ? 'abgelehnt' : r.note.startsWith('Cache') ? 'aus dem Cache' : r.status ? 'HTTP ' + r.status : 'keine Antwort' }),
         el('span', { className: 'muted', textContent: ` ${new Date(r.ts * 1000).toLocaleString('de-DE')} · ${r.ms} ms · ${(r.bytes / 1024).toFixed(1)} KB` })),
       el('div', {}, el('code', { textContent: r.query })),
       r.note ? el('div', { className: bad ? 'err' : 'muted', textContent: r.note }) : null,
-      el('div', { className: 'muted', textContent: `Gesendet als: ${r.ua || '– (nicht beim Indexer angefragt)'}` }),
+      el('div', { className: 'muted', textContent: `Gesendet als: ${r.ua || '– (nicht zum Indexer gesendet)'}` }),
       el('div', { className: 'muted', textContent: `Von: ${r.client} ${r.client_ua}` }));
   }) : [el('p', { className: 'muted', textContent: 'Noch keine Anfragen.' })]));
 }
@@ -1062,6 +1379,7 @@ $('#logout').onclick = e => run(e.target, async () => { await call('POST', 'logo
 $('#showkey').onclick = () => { keyShown = !keyShown; renderKey(); };
 $('#copykey').onclick = () => copy(S.api_key);
 $('#newkey').onclick = e => confirm('Neuen API-Key erzeugen? Der alte gilt sofort nicht mehr und muss in Prowlarr ersetzt werden.') && run(e.target, async () => { await call('POST', 'key'); await load(); });
+$('#clearcache').onclick = e => run(e.target, async () => { await call('DELETE', 'cache'); await load(); toast('Cache geleert'); });
 $('#reload').onclick = e => run(e.target, loadLog);
 $('#clear').onclick = e => confirm('Protokoll leeren?') && run(e.target, async () => { await call('DELETE', 'log'); await loadLog(); });
 load().catch(() => { $('#login').hidden = false; });
