@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.13.0"
+SCRIPT_VERSION="4.14.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -195,6 +195,7 @@ WATCHDOG_ENABLED=true
 WATCHDOG_IGNORE=""
 # ---- Add-ons (auch im Dashboard unter "Einstellungen" schaltbar) ----------
 NZBHYDRA_ENABLED=false               # NZBHydra2, Indexer automatisch aus Prowlarr
+NEWZNAB_PROXY_ENABLED=false          # Newznab-Proxy vor den Indexern, eigener User-Agent für Suche/Download
 AIOSTREAMS_ENABLED=false             # AIOStreams (Stremio/AIOStreams-App) über InfiniDysk + NZBHydra2
 TORBOX_API_KEY=""                    # AIOStreams: TorBox als Dienst + TorrentsDB-Addon (leer = aus)
 PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC), nur LAN
@@ -211,6 +212,7 @@ PROXY_DNS_WAIT=300                   # DNS-01 ohne Resolver: Sekunden Wartezeit 
 PROXY_DNS_RESOLVERS=""               # DNS-01: Resolver für die Sichtbarkeitsprüfung, z. B. "1.1.1.1:53,9.9.9.9:53"; leer = DNS des Netzes, feste Wartezeit
 PROXY_DNS_RECORDS=true               # A-Records der Hostnamen bei deSEC anlegen
 P_NZBHYDRA=5076
+P_NEWZNAB_PROXY=5077
 P_AIOSTREAMS=3100
 
 # Benachrichtigungen per Gotify (leer = aus). Token: Gotify -> Apps -> Create Application
@@ -292,11 +294,11 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
-              P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_AIOSTREAMS 
+              P_SEERR P_JELLYFIN P_RADARR P_SONARR P_PROWLARR P_INFINIDYSK P_NZBHYDRA P_NEWZNAB_PROXY P_AIOSTREAMS 
               JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES IMG_INFINIDYSK 
               IMG_JELLYFIN IMG_EMBY IMG_SEERR GITHUB_TOKEN DESEC_TOKEN FULL_UPDATE_MIN_GB)
 SETTINGS_ARRAYS=(TRASH_PROFILES JELLYFIN_EXTRA_VOLUMES RADARR_EXTRA_VOLUMES SONARR_EXTRA_VOLUMES)   # in settings.env mit | getrennt
@@ -342,7 +344,7 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
+CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -600,6 +602,7 @@ write_default_conf() {
 #GOTIFY_TOKEN=""                     # App-Token aus Gotify
 #GOTIFY_PRIORITY=$GOTIFY_PRIORITY  GOTIFY_ARR=$GOTIFY_ARR
 # ---- Add-ons (auch im Dashboard → Einstellungen; Werte hier haben Vorrang) ----
+#NEWZNAB_PROXY_ENABLED=$NEWZNAB_PROXY_ENABLED  # Newznab-Proxy, Port P_NEWZNAB_PROXY=$P_NEWZNAB_PROXY
 #NZBHYDRA_ENABLED=$NZBHYDRA_ENABLED  AIOSTREAMS_ENABLED=$AIOSTREAMS_ENABLED
 #PROXY_ENABLED=$PROXY_ENABLED  PROXY_DOMAIN="$PROXY_DOMAIN"  PROXY_IP="$PROXY_IP"
 #DESEC_TOKEN=""                      # deSEC-API-Token für DNS-01 und A-Records
@@ -687,6 +690,7 @@ dash_checks() {
     "Sonarr|$P_SONARR|/ping" "Prowlarr|$P_PROWLARR|/ping" "InfiniDysk|$P_INFINIDYSK|/"
   [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$P_WHISPARR|/ping"
   [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
+  [[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "Newznab-Proxy|$P_NEWZNAB_PROXY|/ping"
   [[ $AIOSTREAMS_ENABLED == true ]] && echo "AIOStreams|$P_AIOSTREAMS|/api/v1/status"
   [[ $RCLONE_RC == true ]] && ! nd_fuse && echo "rclone RC|$P_RCLONE_RC|/|$SERVER_IP"
   return 0
@@ -1778,6 +1782,14 @@ PYAGENT
   "effect": "Container wird angelegt/entfernt"
  },
  {
+  "key": "NEWZNAB_PROXY_ENABLED",
+  "group": "Add-ons",
+  "label": "Newznab-Proxy",
+  "type": "bool",
+  "help": "sitzt vor den Indexern, User-Agent für Suche und Download einstellbar (eigene Weboberfläche)",
+  "effect": "Container wird angelegt/entfernt"
+ },
+ {
   "key": "AIOSTREAMS_ENABLED",
   "group": "Add-ons",
   "label": "AIOStreams",
@@ -2054,6 +2066,14 @@ PYAGENT
   "group": "Erweitert",
   "label": "Port NZBHydra2",
   "type": "port",
+  "effect": "Container wird neu angelegt"
+ },
+ {
+  "key": "P_NEWZNAB_PROXY",
+  "group": "Erweitert",
+  "label": "Port Newznab-Proxy",
+  "type": "port",
+  "help": "danach die Adressen in Prowlarr anpassen",
   "effect": "Container wird neu angelegt"
  },
  {
@@ -2348,7 +2368,7 @@ proxy_active() {
   [[ $PROXY_CHALLENGE == tls || -n $(proxy_dns_env) ]]
 }
 # Subdomain je Dienst: Vorschlag, überschreibbar mit PROXY_SUBDOMAINS ("dienst=sub;…", @ = Stamm, - = aus)
-PROXY_SUB_DEFAULT="dashboard=@;seerr=seerr;emby=emby;jellyfin=jellyfin;radarr=radarr;sonarr=sonarr;prowlarr=prowlarr;whisparr=whisparr;nzbhydra=hydra;aiostreams=aio;infinidysk=dav"
+PROXY_SUB_DEFAULT="dashboard=@;seerr=seerr;emby=emby;jellyfin=jellyfin;radarr=radarr;sonarr=sonarr;prowlarr=prowlarr;whisparr=whisparr;nzbhydra=hydra;newznab=nzbproxy;aiostreams=aio;infinidysk=dav"
 proxy_sub() {  # dienst -> sub (@, -, name)
   local kv v=""
   for kv in ${PROXY_SUB_DEFAULT//;/ } ${PROXY_SUBDOMAINS//;/ }; do [[ ${kv%%=*} == "$1" ]] && v=${kv#*=}; done
@@ -2370,6 +2390,7 @@ proxy_hosts() {  # "dienst|ziel|hostname" – nur eingeschaltete; Ziel über das
     echo "infinidysk|http://$gw:$P_INFINIDYSK"
     [[ $WHISPARR_ENABLED == true ]] && echo "whisparr|http://$gw:$P_WHISPARR"
     [[ $NZBHYDRA_ENABLED == true ]] && echo "nzbhydra|http://$gw:$P_NZBHYDRA"
+    [[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "newznab|http://$gw:$P_NEWZNAB_PROXY"
     [[ $AIOSTREAMS_ENABLED == true ]] && echo "aiostreams|http://$gw:$P_AIOSTREAMS"
   } | while IFS='|' read -r d t; do
     h=$(proxy_fqdn "$d"); [[ -n $h ]] && echo "$d|$t|$h"
@@ -2504,7 +2525,7 @@ watchdog_apps() {
   while IFS='|' read -r name port path host; do
     case $name in
       Seerr) c=seerr ;; Radarr) c=radarr ;; Sonarr) c=sonarr ;; Prowlarr) c=prowlarr ;;
-      InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; NZBHydra2) c=nzbhydra2 ;; AIOStreams) c=aiostreams ;;
+      InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; NZBHydra2) c=nzbhydra2 ;; Newznab-Proxy) c=newznab-proxy ;; AIOStreams) c=aiostreams ;;
       "$MS_LABEL") c=$MS_CT ;; *) continue ;;
     esac
     HURL[$c]="http://${host:-127.0.0.1}:$port$path"
@@ -2663,6 +2684,11 @@ write_dashboard() {
        '.apps += [{name:"NZBHydra2", desc:"Indexer-Suche (aus Prowlarr)", url:$u, ping:$u, icon:$i, key:$k}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
+  if [[ $NEWZNAB_PROXY_ENABLED == true ]]; then
+    jq --arg u "http://$SERVER_IP:$P_NEWZNAB_PROXY/" --arg i "$ICON/python.png" --arg k "${NEWZNAB_PROXY_API_KEY:-}" \
+       '.apps += [{name:"Newznab-Proxy", desc:"Indexer mit eigenem User-Agent", url:$u, ping:($u + "ping"), icon:$i, key:$k}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
   if [[ $AIOSTREAMS_ENABLED == true ]]; then
     # mit angelegter Konfiguration direkt deren Einstellungsseite öffnen
     _aio_cfg="stremio/configure"
@@ -2676,12 +2702,12 @@ write_dashboard() {
   # mit Proxy: Links auf die HTTPS-Adressen
   if proxy_active; then
     local _pm='{}' _d _u
-    for _d in seerr radarr sonarr prowlarr infinidysk whisparr nzbhydra aiostreams "$MS_CT"; do
+    for _d in seerr radarr sonarr prowlarr infinidysk whisparr nzbhydra newznab aiostreams "$MS_CT"; do
       _u=$(proxy_url "$_d"); [[ -n $_u ]] && _pm=$(jq --arg k "$_d" --arg u "$_u" '.[$k] = $u' <<<"$_pm")
     done
     jq --argjson pm "$_pm" --arg d "$PROXY_DOMAIN" --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
        ({Seerr:"seerr", Radarr:"radarr", Sonarr:"sonarr", Prowlarr:"prowlarr", InfiniDysk:"infinidysk",
-         Whisparr:"whisparr", NZBHydra2:"nzbhydra", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
+         Whisparr:"whisparr", NZBHydra2:"nzbhydra", "Newznab-Proxy":"newznab", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
        | .apps |= map(if $m[.name] and $pm[$m[.name]] then
            .url = ($pm[$m[.name]] + "/" + (if .name == "AIOStreams" then (.url | sub("^https?://[^/]+/"; "")) else "" end))
          else . end)
@@ -2690,7 +2716,7 @@ write_dashboard() {
   fi
   jq --arg msn "$MS_LABEL" --arg msc "$MS_CT" '
      ({Seerr:"seerr", Radarr:"radarr", Sonarr:"sonarr", Prowlarr:"prowlarr", InfiniDysk:"infinidysk",
-       Whisparr:"whisparr", NZBHydra2:"nzbhydra2", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
+       Whisparr:"whisparr", NZBHydra2:"nzbhydra2", "Newznab-Proxy":"newznab-proxy", AIOStreams:"aiostreams"} + {($msn): $msc}) as $m
      | .apps |= map(. + (if $m[.name] then {ct: $m[.name]} else {} end))' \
      "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   chmod 644 "$DASH_DIR/apps.json"
@@ -3341,9 +3367,9 @@ function markChanges() {
     if (l && !SMETA.locked.includes(fd.key)) l.classList.toggle('chg', changed(fd)); });
 }
 // --- Proxy: Anbieter, Zugangsdaten, Stamm-Domain, Subdomains ---
-const SUB_DEFAULT = 'dashboard=@;seerr=seerr;emby=emby;jellyfin=jellyfin;radarr=radarr;sonarr=sonarr;prowlarr=prowlarr;whisparr=whisparr;nzbhydra=hydra;aiostreams=aio;infinidysk=dav';
+const SUB_DEFAULT = 'dashboard=@;seerr=seerr;emby=emby;jellyfin=jellyfin;radarr=radarr;sonarr=sonarr;prowlarr=prowlarr;whisparr=whisparr;nzbhydra=hydra;newznab=nzbproxy;aiostreams=aio;infinidysk=dav';
 const SUB_LABEL = { dashboard: 'Dashboard', seerr: 'Seerr', emby: 'Emby', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr',
-  prowlarr: 'Prowlarr', whisparr: 'Whisparr', nzbhydra: 'NZBHydra2', aiostreams: 'AIOStreams', infinidysk: 'InfiniDysk' };
+  prowlarr: 'Prowlarr', whisparr: 'Whisparr', nzbhydra: 'NZBHydra2', newznab: 'Newznab-Proxy', aiostreams: 'AIOStreams', infinidysk: 'InfiniDysk' };
 function subsMap(str) { const m = {}; (SUB_DEFAULT + ';' + (str || '')).split(';').forEach(kv => { const [k, v] = kv.split('='); if (k && v) m[k] = v; }); return m; }
 function subsString(str) { const m = subsMap(str); return Object.keys(SUB_LABEL).map(k => `${k}=${m[k] || '-'}`).join(';'); }
 function currentProvider() { const f = $('sform'); return f.elements.__prov_sel ? f.elements.__prov_sel.value : ''; }
@@ -4821,7 +4847,7 @@ if (( PULL )); then
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
       IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
-      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true ]] || continue ;;
+      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true || $NEWZNAB_PROXY_ENABLED == true ]] || continue ;;
       IMG_NZBHYDRA) [[ $NZBHYDRA_ENABLED == true ]] || continue ;;
       IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
       IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
@@ -6353,6 +6379,39 @@ elif exists mediastack-backdrops; then
   remove_ct mediastack-backdrops
 fi
 
+# ------------------------------ 9b2. Newznab-Proxy ---------------------------
+NP_APP="$STATE_DIR/newznab-proxy"
+if [[ $NEWZNAB_PROXY_ENABLED == true ]]; then
+  log "Newznab-Proxy"
+  mkdir -p "$APPDATA/newznab-proxy" "$NP_APP"
+  chown "$PUID:$PGID" "$APPDATA/newznab-proxy" "$NP_APP"; chmod 700 "$NP_APP"
+  # Programm: aus dem Repo-Ordner neben dem Script, sonst von GitHub. Ohne Netz läuft die alte Fassung weiter.
+  if [[ -f $SCRIPT_DIR/newznab-proxy/proxy.py ]]; then cp -f "$SCRIPT_DIR/newznab-proxy/proxy.py" "$NP_APP/proxy.py.new"
+  else gh_fetch newznab-proxy/proxy.py "$NP_APP/proxy.py.new" || true; fi
+  if grep -q 'serve_forever' "$NP_APP/proxy.py.new" 2>/dev/null; then mv -f "$NP_APP/proxy.py.new" "$NP_APP/proxy.py"
+  else rm -f "$NP_APP/proxy.py.new"; warn "  proxy.py konnte nicht geladen werden"; fi
+  if [[ -f $NP_APP/proxy.py ]]; then
+    [[ -n ${NEWZNAB_PROXY_API_KEY:-} ]] || { NEWZNAB_PROXY_API_KEY=$(genkey); save_secret NEWZNAB_PROXY_API_KEY "$NEWZNAB_PROXY_API_KEY" || true; }
+    # Zugangsdaten als Dateien, damit sie nicht in "docker inspect" stehen
+    ( umask 077
+      printf '%s' "$ADMIN_PASS" > "$NP_APP/admin_pass"
+      printf '%s' "$NEWZNAB_PROXY_API_KEY" > "$NP_APP/api_key"
+      printf '%s' "$KEY_PROWLARR" > "$NP_APP/prowlarr_key" )
+    chown "$PUID:$PGID" "$NP_APP"/*
+    _npsig=$(cat "$NP_APP"/{proxy.py,admin_pass,api_key,prowlarr_key} | md5sum | cut -c1-12)
+    run_ct newznab-proxy $P_NEWZNAB_PROXY "$ICON/python.png" -- \
+      --user "$PUID:$PGID" -e "APP_SIG=$_npsig" -e "ADMIN_USER=$ADMIN_USER" -e ADMIN_PASS_FILE=/app/admin_pass \
+      -e PROXY_API_KEY_FILE=/app/api_key -e PROWLARR_API_KEY_FILE=/app/prowlarr_key \
+      -e "PROWLARR_URL=http://$SERVER_IP:$P_PROWLARR" -e "PUBLIC_URL=http://$SERVER_IP:$P_NEWZNAB_PROXY" \
+      -p "$P_NEWZNAB_PROXY:5077" -v "$NP_APP:/app:ro" -v "$APPDATA/newznab-proxy:/data" \
+      "$IMG_AGENT" python3 -u /app/proxy.py
+    wait_http "http://127.0.0.1:$P_NEWZNAB_PROXY/ping" || warn "  Newznab-Proxy antwortet nicht – docker logs newznab-proxy"
+    log "  Indexer eintragen: http://$SERVER_IP:$P_NEWZNAB_PROXY (Login $ADMIN_USER)"
+  fi
+elif exists newznab-proxy; then
+  remove_ct newznab-proxy
+fi
+
 # ------------------------------ 9c. NZBHydra2 --------------------------------
 if [[ $NZBHYDRA_ENABLED == true ]]; then
   log "NZBHydra2"
@@ -6548,6 +6607,7 @@ $([[ $DASHBOARD_ENABLED == true ]] && echo "  Dashboard   http://$SERVER_IP:$P_D
 $(proxy_active && echo "  HTTPS       $(proxy_url dashboard)  (Proxy ${PROXY_LAN_IP:-})")
 $([[ $AIOSTREAMS_ENABLED == true ]] && echo "  AIOStreams  ${AIO_URL:-}/stremio/configure  (Install-Link im Dashboard)")
 $([[ $NZBHYDRA_ENABLED == true ]] && echo "  NZBHydra2   http://$SERVER_IP:$P_NZBHYDRA")
+$([[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "  NZB-Proxy   http://$SERVER_IP:$P_NEWZNAB_PROXY")
   Seerr       $SE        ← hier Filme/Serien anfragen
   $(printf '%-11s' "$MS_LABEL") http://$SERVER_IP:$P_JELLYFIN
   Radarr      $RA

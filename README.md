@@ -220,6 +220,13 @@ So funktioniert die Einstellungsseite:
 - **Indexer kommen aus Prowlarr:** Jeder aktive Usenet-Indexer wird als „Prowlarr: Name“ eingetragen, über seinen eigenen Prowlarr-Endpunkt (`http://<IP>:9696/<id>/api`). Eigene Indexer in Hydra bleiben erhalten.
 - Der **Watchdog gleicht alle 5 Minuten ab.** Bei Änderungen in Prowlarr wird Hydra kurz gestoppt, die `nzbhydra.yml` angepasst und Hydra wieder gestartet.
 
+### Newznab-Proxy (`NEWZNAB_PROXY_ENABLED`, ab Script 4.14.0)
+- Container `newznab-proxy` auf Port 5077, eigene Weboberfläche mit dem Admin-Login der Apps.
+- Sitzt zwischen Prowlarr und den Indexern. Der **User-Agent** ist für Suche und Download getrennt einstellbar (SABnzbd, NZBGet, Prowlarr, Sonarr, eigener Text), auch pro Indexer.
+- **Limits** pro Indexer (24 Stunden, pro Minute) und **Cache** für Suchen und NZBs, damit gleiche Anfragen den Indexer nur einmal erreichen.
+- Indexer trägst du in der Oberfläche ein, **In Prowlarr anlegen** übernimmt sie nach Prowlarr. Den alten, direkten Eintrag dort danach deaktivieren.
+- Anleitung und Betrieb ohne Media-Stack: [`newznab-proxy/`](newznab-proxy/README.md)
+
 ### AIOStreams (`AIOSTREAMS_ENABLED`)
 - Container `aiostreams` auf Port 3100. Die nzbDAV-Zugangsdaten (InfiniDysk) sind fest vorgegeben und im UI versteckt (`FORCED_SERVICE_CREDENTIALS`). Mit NZBHydra2 ist es als eingebaute Quelle eingetragen (`BUILTIN_NZBHYDRA_*`).
 - Das Script legt eine Konfiguration per API an (Dienst nzbDAV und Addon NZBHydra2, Passwort = Admin-Passwort). Den **Install-Link** (`…/manifest.json`) gibt es verdeckt auf der Dashboard-Karte, für die AIOStreams-App oder Stremio.
