@@ -120,6 +120,7 @@
 
 # Add-ons (auch im Dashboard unter Einstellungen; Werte hier haben Vorrang)
 #NZBHYDRA_ENABLED=true
+#NEWZNAB_PROXY_ENABLED=true         # Newznab-Proxy, User-Agent pro Indexer einstellbar
 #AIOSTREAMS_ENABLED=true
 #PROXY_ENABLED=true
 #PROXY_DOMAIN="media.example.de"

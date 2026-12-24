@@ -1,3 +1,7 @@
 # Eigene Konfiguration kann Passwörter/API-Keys enthalten
 mediastack.conf
 secrets.env
+
+# Newznab-Proxy: Datenbank mit Indexer-Keys
+newznab-proxy/data/
+__pycache__/

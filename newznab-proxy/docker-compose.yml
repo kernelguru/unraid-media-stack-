@@ -1,0 +1,19 @@
+# Newznab-Proxy ohne den Media-Stack betreiben: docker compose up -d
+services:
+  newznab-proxy:
+    image: python:3-alpine
+    container_name: newznab-proxy
+    command: python3 -u /app/proxy.py
+    restart: unless-stopped
+    ports:
+      - "5077:5077"
+    environment:
+      TZ: Europe/Berlin
+      ADMIN_USER: admin
+      ADMIN_PASS: ""          # leer = wird erzeugt und steht im Container-Log
+      PUBLIC_URL: ""          # z. B. http://192.168.1.10:5077, leer = Adresse aus der Anfrage
+      PROWLARR_URL: ""        # optional, für den Knopf „In Prowlarr anlegen“
+      PROWLARR_API_KEY: ""
+    volumes:
+      - ./proxy.py:/app/proxy.py:ro
+      - ./data:/data
