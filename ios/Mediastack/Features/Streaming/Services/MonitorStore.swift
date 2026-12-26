@@ -95,31 +95,28 @@ final class MonitorStore {
 
     var infiniState: ServiceState {
         guard config.infiniEnabled else { return .disabled }
-        if infiniError != nil { return .error }
-        if let v1 = infiniV1 {
-            if v1.openCircuits > 0 || v1.overview.errorsPerMinute > 0 && v1.overview.articlesPerMinute == 0 { return .error }
-            if v1.problemFiles > 0 || v1.usage.contains(where: \.overLimit) || v1.overview.providers.contains(where: { $0.circuit == .warning }) {
-                return .warning
-            }
-            return .ok
-        }
-        guard let s = infini else { return .unknown }
-        if s.failingProviders > 0 || (s.status.mount.enabled && !s.status.mount.mounted) || s.live?.writerError != nil {
-            return .error
-        }
-        if s.problemFiles > 0 || s.status.backupWarning != nil || s.providerStates.contains(where: { $0.serviceState == .warning }) {
-            return .warning
-        }
-        return .ok
+        if infiniError == nil && infini == nil && infiniV1 == nil { return .unknown }
+        return infiniIssues.state
     }
 
     var rcloneState: ServiceState {
         guard config.rcloneEnabled else { return .disabled }
-        if rcloneError != nil { return .error }
-        guard let s = rclone else { return .unknown }
-        if s.stats.fatalError { return .error }
-        if s.stats.errors > 0 || s.vfs.contains(where: { $0.outOfSpace || $0.cacheErrored > 0 }) { return .warning }
-        return .ok
+        if rcloneError == nil && rclone == nil { return .unknown }
+        return rcloneIssues.state
+    }
+
+    /// Warum InfiniDysk nicht „Läuft“ meldet (leer = alles in Ordnung)
+    var infiniIssues: [ServiceIssue] {
+        guard config.infiniEnabled else { return [] }
+        if let infiniError { return [.error("InfiniDysk", infiniError)] }
+        return infiniV1?.issues ?? infini?.issues ?? []
+    }
+
+    /// Warum rclone nicht „Läuft“ meldet (leer = alles in Ordnung)
+    var rcloneIssues: [ServiceIssue] {
+        guard config.rcloneEnabled else { return [] }
+        if let rcloneError { return [.error("rclone", rcloneError)] }
+        return rclone?.issues ?? []
     }
 
     // MARK: Polling
