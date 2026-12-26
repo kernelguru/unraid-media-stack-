@@ -22,10 +22,6 @@ struct InfiniSnapshot {
     var problemFiles: Int {
         health.filter { $0.state.isProblem }.reduce(0) { $0 + $1.files }
     }
-
-    var failingProviders: Int {
-        providerStates.filter { $0.state == "failing" }.count
-    }
 }
 
 struct InfiniStatus {
@@ -186,25 +182,27 @@ struct InfiniResources {
 struct InfiniProviderState {
     let raw: JSONValue
     var id: String { raw["id"].text ?? "" }
-    /// connected | waiting | paused | failing
+    /// connected | waiting | paused | failing | login_rejected
+    /// waiting: seit dem Start hat noch nichts eine Verbindung gebraucht (kein Problem)
     var state: String { raw["state"].text ?? "unknown" }
     var error: String? { raw["error"].text }
 
     var label: String {
         switch state {
         case "connected": return "Verbunden"
-        case "waiting": return "Wartet"
+        case "waiting": return "Bereit"
         case "paused": return "Pausiert"
         case "failing": return "Fehler"
+        case "login_rejected": return "Login abgelehnt"
         default: return state
         }
     }
 
     var serviceState: ServiceState {
         switch state {
-        case "connected": return .ok
-        case "waiting", "paused": return .warning
-        case "failing": return .error
+        case "connected", "waiting": return .ok
+        case "paused": return .warning
+        case "failing", "login_rejected": return .error
         default: return .unknown
         }
     }

@@ -27,6 +27,7 @@ struct OverviewView: View {
             infiniDyskLive: model.infiniDyskLive,
             liveUpdated: model.lastLiveRefresh,
             streamingStates: [monitor.infiniState, monitor.rcloneState],
+            streamingIssues: monitor.infiniIssues + monitor.rcloneIssues,
             liveSparkline: monitor.points(\.infiniReadBps),
             showInfiniV1Card: model.infiniDyskLive == nil && monitor.config.infiniEnabled && monitor.isInfiniV1,
             showRcloneCard: monitor.config.rcloneEnabled)
@@ -83,6 +84,8 @@ struct OverviewContent: View {
     var liveUpdated: Date? = nil
     /// Zustand von InfiniDysk/rclone aus der Überwachung (für den Kopf)
     var streamingStates: [ServiceState] = []
+    /// Gründe dazu, falls einer davon warnt
+    var streamingIssues: [ServiceIssue] = []
     var liveSparkline: [MetricPoint] = []
     /// Karten, die MonitorStore aus der Umgebung brauchen
     var showInfiniV1Card = false
@@ -93,7 +96,8 @@ struct OverviewContent: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                OverviewHeaderCard(server: server, lastRefresh: lastRefresh, streamingStates: streamingStates)
+                OverviewHeaderCard(server: server, lastRefresh: lastRefresh,
+                                   streamingStates: streamingStates, streamingIssues: streamingIssues)
                 if let serverError {
                     ErrorBanner(message: serverError, systemImage: "wifi.exclamationmark")
                 }

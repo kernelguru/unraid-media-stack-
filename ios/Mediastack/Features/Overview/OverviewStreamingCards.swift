@@ -9,21 +9,23 @@ struct OverviewHeaderCard: View {
     var lastRefresh: Date?
     var streamingStates: [ServiceState] = []
 
-    private var state: ServiceState {
-        var states = streamingStates.filter { $0 != .disabled }
-        if !server.services.isEmpty {
-            states.append(server.onlineCount == server.services.count ? .ok
-                          : server.onlineCount == 0 ? .error : .warning)
-        }
-        if server.mountOK == false { states.append(.error) }
-        if server.isStale { states.append(.warning) }
-        if states.contains(.error) { return .error }
-        if states.contains(.warning) { return .warning }
-        if states.isEmpty || states.contains(.unknown) { return .unknown }
+    /// Gründe von InfiniDysk/rclone aus der Überwachung
+    var streamingIssues: [ServiceIssue] = []
+
+    private var issues: [ServiceIssue] {
+        (server.issues + streamingIssues).sortedBySeverity
+    }
+
+    private func overallState(_ issues: [ServiceIssue]) -> ServiceState {
+        if !issues.isEmpty { return issues.state }
+        let states = streamingStates.filter { $0 != .disabled }
+        if states.contains(.unknown) || (states.isEmpty && server.services.isEmpty) { return .unknown }
         return .ok
     }
 
     var body: some View {
+        let issues = self.issues
+        let state = overallState(issues)
         GlassCard {
             HStack(alignment: .center, spacing: 14) {
                 ZStack {
@@ -62,7 +64,58 @@ struct OverviewHeaderCard: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            if !issues.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(issues) { OverviewIssueRow(issue: $0) }
+                }
+            }
         }
+    }
+}
+
+/// Eine Zeile „wovor gewarnt wird“ im Kopf der Übersicht.
+private struct OverviewIssueRow: View {
+    let issue: ServiceIssue
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: issue.severity.symbol)
+                .font(.footnote)
+                .foregroundStyle(issue.severity.color)
+                .accessibilityLabel(issue.severity.label)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(issue.source)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(issue.message)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension OverviewServerSnapshot {
+    /// Probleme laut status.json: Dienste offline, Mount fehlt, Status veraltet.
+    var issues: [ServiceIssue] {
+        var list: [ServiceIssue] = []
+        let offline = services.filter { !$0.up }.map(\.name)
+        if !offline.isEmpty {
+            let allDown = offline.count == services.count
+            list.append(ServiceIssue(severity: allDown ? .error : .warning, source: "Dienste",
+                                     message: allDown ? "Kein Dienst ist online" : "Offline: " + offline.joined(separator: ", ")))
+        }
+        if mountOK == false {
+            list.append(.error("rclone-Mount", mountDetail ?? "Mount ist nicht in Ordnung"))
+        }
+        if isStale {
+            let since = checked.map { ", zuletzt geprüft " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+            list.append(.warning("Serverstatus", "Status ist veraltet\(since)"))
+        }
+        return list
     }
 }
 
