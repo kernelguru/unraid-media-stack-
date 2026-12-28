@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.16.0"
+SCRIPT_VERSION="4.16.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -199,6 +199,10 @@ NZBHYDRA_ENABLED=false               # NZBHydra2, Indexer automatisch aus Prowla
 NEWZNAB_PROXY_ENABLED=false          # Newznab-Proxy vor den Indexern, eigener User-Agent für Suche/Download
 AIOSTREAMS_ENABLED=false             # AIOStreams (Stremio/AIOStreams-App) über InfiniDysk + NZBHydra2
 TORBOX_API_KEY=""                    # AIOStreams: TorBox als Dienst + TorrentsDB-Addon (leer = aus)
+WHISPARR_DISCOVER=false              # Dashboard-Bereich „Whisparr entdecken“ (TPDB), nur mit Whisparr
+TPDB_TOKEN=""                        # ThePornDB-API-Token für „Whisparr entdecken“
+DISCOVER_USER=""                     # eigener Login für „Whisparr entdecken“
+DISCOVER_PASS=""
 PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC), nur LAN
 PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
 PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
