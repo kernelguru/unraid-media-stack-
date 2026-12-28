@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.16.4"
+SCRIPT_VERSION="4.16.5"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1522,7 +1522,7 @@ class H(BaseHTTPRequestHandler):
                 pass
             return self.send(200, {"data": data, "offset": size, "job": job_state()})
         if p == "/api/discover/tpdb":
-            if not CONF.get("discover"):
+            if not self.discover_ok():
                 return self.send(404, {"error": "unbekannt"})
             q = self.path.split("?", 1)[1] if "?" in self.path else ""
             qs = urllib.parse.parse_qsl(q, keep_blank_values=True)
@@ -1531,6 +1531,12 @@ class H(BaseHTTPRequestHandler):
             st, data = tpdb_get(sub, rest)
             return self.send(st, data)
         self.send(404, {"error": "unbekannt"})
+
+    def discover_ok(self):
+        # nur über nginx /api/discover/ (dort Basic-Auth), nginx setzt den geheimen Schlüssel
+        k = CONF.get("discover_key") or ""
+        return bool(CONF.get("discover") and k) and hmac.compare_digest(
+            self.headers.get("X-Discover-Key", "").encode(), k.encode())
 
     def do_POST(self):
         if not self.csrf_ok():
@@ -1551,6 +1557,14 @@ class H(BaseHTTPRequestHandler):
                 sessions[tok_hash(t)] = time.time() + TTL
                 save_sessions(force=True)
             return self.send(200, {"token": t, "ttl": TTL})
+        if p == "/api/discover/add":   # eigener Login (nginx Basic-Auth), nicht der App-Admin
+            if not self.discover_ok():
+                return self.send(404, {"error": "unbekannt"})
+            term = (b.get("term") or "").strip() if isinstance(b, dict) else ""
+            if not term:
+                return self.send(400, {"error": "kein Titel"})
+            st, data = whisparr_add(term)
+            return self.send(st, data)
         if not self.authed():
             return self.send(401, {"error": "Anmeldung erforderlich"})
         if p == "/api/logout":
@@ -1609,14 +1623,6 @@ class H(BaseHTTPRequestHandler):
             if a in ("full-update", "self-update") and r[0] == 200:
                 images["t"] = 0          # nach dem Lauf neu prüfen
             return self.send(*r)
-        if p == "/api/discover/add":
-            if not CONF.get("discover"):
-                return self.send(404, {"error": "unbekannt"})
-            term = (b.get("term") or "").strip() if isinstance(b, dict) else ""
-            if not term:
-                return self.send(400, {"error": "kein Titel"})
-            st, data = whisparr_add(term)
-            return self.send(st, data)
         if p == "/api/restart":
             c = b.get("container")
             if c == "mediastack-agent":
@@ -1641,18 +1647,22 @@ class H(BaseHTTPRequestHandler):
 threading.Thread(target=image_loop, daemon=True).start()
 ThreadingHTTPServer(("0.0.0.0", 8091), H).serve_forever()
 PYAGENT
-  local cts=() c
+  local cts=() c dkey=""
   for c in "${CONTAINERS[@]}"; do [[ $c == mediastack-agent ]] || cts+=("$c"); done
+  if [[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true ]]; then
+    [[ -s $STATE_DIR/discover.key ]] || { openssl rand -hex 32 > "$STATE_DIR/discover.key"; chmod 600 "$STATE_DIR/discover.key"; }
+    dkey=$(tr -cd '0-9a-f' < "$STATE_DIR/discover.key")
+  fi
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg st "$AGENT_STATE" --arg self "$SELF" \
         --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" --arg ght "${GITHUB_TOKEN:-}" \
         --arg gu "${GOTIFY_URL:-}" --arg gt "${GOTIFY_TOKEN:-}" --argjson gp "${GOTIFY_PRIORITY:-5}" \
-        --arg tpdb "${TPDB_TOKEN:-}" --arg wu "http://$SERVER_IP:$P_WHISPARR" \
+        --arg tpdb "${TPDB_TOKEN:-}" --arg dk "$dkey" --arg wu "http://$SERVER_IP:$P_WHISPARR" \
         --arg wk "$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$APPDATA/whisparr/config.xml" 2>/dev/null)" \
         --argjson disc "$([[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true ]] && echo true || echo false)" \
         --argjson ndv "$(nd_ver)" --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
             --arg ip "${PROXY_IP:-$SERVER_IP}" '{domain:$d, challenge:$c, provider:$pv, ip:$ip}' || echo null)" \
         --args '{proxy:$px, user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, discover_key:$dk, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # Einstellungsseite: Schema, DNS-Anbieter, gesperrte Schlüssel, aktuelle Werte
@@ -2370,6 +2380,7 @@ PROVIDERS
     resolver 127.0.0.11 valid=10s ipv6=off;
     set \$agent http://mediastack-agent:8091;
     proxy_pass \$agent; proxy_set_header Host \$http_host; proxy_buffering off;
+    proxy_set_header X-Discover-Key $dkey;
     proxy_read_timeout 60s; client_max_body_size 64k;
   }"
   fi
@@ -2402,7 +2413,7 @@ server {
 }
 NGX
   } > "$STATE_DIR/dashboard-nginx.conf"
-  chmod 644 "$STATE_DIR/dashboard-nginx.conf"
+  chmod 600 "$STATE_DIR/dashboard-nginx.conf"   # enthält den Discover-Schlüssel; nginx-Master liest als root
 }
 
 start_agent() {
