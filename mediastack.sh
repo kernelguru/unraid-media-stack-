@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.17.1"
+SCRIPT_VERSION="4.17.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -5075,7 +5075,7 @@ nd_verify() {
   for i in $(seq 1 40); do host_healthy && break; sleep 3; done
   host_healthy || { ND_FAIL="Mount $MOUNT_HOST auf dem Host nicht sichtbar (/dev/fuse im Container verfügbar?)"; return 1; }
   log "  Mount auf dem Host ok"
-  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr); do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops); do
     exists "$c" && running "$c" || continue
     timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>/dev/null | grep -q completed-symlinks && continue
     docker restart "$c" >/dev/null; sleep 8
@@ -5311,7 +5311,7 @@ check_chain() {
     FIX=fix_mount; FIX_DESC="Mount aufräumen, rclone + Radarr/Sonarr/Jellyfin neu starten"; return 1; fi
   ok "Mount auf dem Host ($MOUNT_HOST)"
 
-  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr); do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops); do
     exists "$c" && running "$c" || continue
     out=$(timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>&1 || true)
     if has_content "$out"; then ok "Mount in $c"; else bad "Mount in $c leer"; broken+=("$c"); fi
@@ -5343,7 +5343,7 @@ fix_propagation() {
   docker start rclone-nzbdav >/dev/null || return 1
   wait_ct_mount || { dmsg "    rclone hat nicht gemountet – docker logs rclone-nzbdav"; return 1; }
   sleep 2
-  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr)
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops)
 }
 # Plugin-Modus: Mount neu aufbauen, dann Apps neu starten
 fix_host_mount() {
@@ -5351,7 +5351,7 @@ fix_host_mount() {
   prep_mount
   host_mount || { dmsg "    rclone-Mount fehlgeschlagen – Log: $STATE_DIR/rclone.log"; return 1; }
   sleep 2
-  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr)
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops)
 }
 # 2.x: Mount gehört zu InfiniDysk -> neu starten, warten, Apps neu starten
 fix_nd_mount() {
@@ -5359,7 +5359,7 @@ fix_nd_mount() {
   docker restart infinidysk >/dev/null || return 1
   for i in $(seq 1 40); do host_healthy && break; sleep 3; done
   host_healthy || { dmsg "    InfiniDysk hat nicht gemountet – docker logs infinidysk"; return 1; }
-  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr)
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops)
 }
 fix_mount() { if nd_fuse; then fix_nd_mount; elif host_mode; then fix_host_mount; else fix_propagation; fi; }
 write_conf() { if [[ $RCLONE_MODE == plugin ]]; then write_plugin_remote; else write_rclone_conf; fi; }
@@ -5993,7 +5993,7 @@ fi   # nd_fuse / RCLONE_MODE
 
 # Container, die vor der Korrektur liefen, sehen den Mount erst nach Neustart
 if (( MOUNT_FIXED )); then
-  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr); do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops); do
     exists "$c" && docker restart "$c" >/dev/null && log "$c neu gestartet (Mount)"
   done
 fi
@@ -6872,6 +6872,16 @@ PAUSE = 60
 CLIP_TIMEOUT = 240            # liefert die Datei so lange nichts, ist sie gerade zu langsam (Usenet)
 VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts")
 DEV = "/dev/dri/renderD128"
+MOUNT = os.environ.get("MOUNT_CT", "/mnt/nzbdav")
+MOUNT_ERR = ("Socket not connected", "Transport endpoint is not connected", "Errno 107", "Errno 57")
+
+
+def mount_ok():
+    # Ein toter FUSE-Mount ist kein Fehler des Titels: dann den Lauf anhalten statt Titel zu sperren
+    try:
+        return "completed-symlinks" in os.listdir(MOUNT)
+    except OSError:
+        return False
 
 
 def log(*a):
@@ -6891,9 +6901,17 @@ def arr(app, path):
 
 def load_state():
     try:
-        return json.load(open(STATE))
+        st = json.load(open(STATE))
     except (OSError, ValueError):
         return {}
+    # Titel, die nur am toten Mount scheiterten, sofort wieder freigeben
+    bad = [k for k, e in st.items() if e.get("s") == "error" and any(m in e.get("why", "") for m in MOUNT_ERR)]
+    for k in bad:
+        st.pop(k, None)
+    if bad:
+        log(f"{len(bad)} Titel nach Mount-Ausfall wieder freigegeben")
+        save_json(STATE, st)
+    return st
 
 
 def save_json(path, data):
@@ -7162,6 +7180,9 @@ def night(st, forced):
             time.sleep(60)
         if not forced and not in_window():
             break
+        if not mount_ok():
+            log(f"Mount {MOUNT} nicht erreichbar – Lauf angehalten (der Watchdog startet den Container neu)")
+            break
         t0 = time.time()
         log(f"Bearbeite {it['title']} …")
         try:
@@ -7172,6 +7193,9 @@ def night(st, forced):
                 res, why = make_backdrop(src, it["dir"])
         except Exception as e:
             res, why = "error", str(e)[:200]
+        if res == "error" and (any(m in why for m in MOUNT_ERR) or not mount_ok()):
+            log(f"Mount {MOUNT} ausgefallen bei {it['title']} – Lauf angehalten, Titel bleibt offen")
+            break
         st[it["key"]] = {"s": res, "t": time.time(), "title": it["title"]}
         if res == "ok":
             new += 1; present += 1
@@ -7230,7 +7254,7 @@ PYBACKDROPS
   _bsig=$(cat "$BACKDROPS_APP/backdrops.py" "$BACKDROPS_APP/backdrops.json" | md5sum | cut -c1-12)
   _bhw=(); [[ -e /dev/dri/renderD128 ]] && _bhw=(--device /dev/dri)   # Intel/AMD: Dekodieren per VAAPI
   run_ct mediastack-backdrops "" "$ICON/python.png" -- \
-    -e "BACKDROPS_SIG=$_bsig" -e "TZ=$TZ" --cpus 1 --cpu-shares 128 "${_bhw[@]}" \
+    -e "BACKDROPS_SIG=$_bsig" -e "TZ=$TZ" -e "MOUNT_CT=$MOUNT_CT" --cpus 1 --cpu-shares 128 "${_bhw[@]}" \
     -v "$BACKDROPS_APP:/app:ro" -v "$THEMES_STATE:/state" -v "$DATA/media:/data/media" \
     -v "$MOUNT_HOST:$MOUNT_CT:ro,rslave" \
     "$IMG_AGENT" sh -c 'apk add --no-cache -q ffmpeg && (apk add --no-cache -q intel-media-driver mesa-va-gallium 2>/dev/null || true) && exec python3 -u /app/backdrops.py'
