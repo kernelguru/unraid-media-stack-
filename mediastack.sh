@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.15.0"
+SCRIPT_VERSION="4.15.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -4033,6 +4033,7 @@ host_mount() {
 # Arr-Instanzen brauchen feste IDs, sonst legt 2.x sie bei jedem Start neu an
 ND2_ID_RADARR="6d656469-6173-4000-8000-000000000001"
 ND2_ID_SONARR="6d656469-6173-4000-8000-000000000002"
+ND2_ID_WHISPARR="6d656469-6173-4000-8000-000000000003"
 nd_start2() {
   mkdir -p "$APPDATA/infinidysk-2"
   # Neuinstallation: Zugangsdaten selbst erzeugen; nach einem Upgrade sind es die übernommenen
@@ -4054,8 +4055,11 @@ nd_start2() {
   if [[ $INFINIDYSK_ARR == true ]]; then
     env+=(-e "INFINIDYSK__ARR_INSTANCES=$(jq -nc --arg ra "http://$SERVER_IP:$P_RADARR" --arg rk "$KEY_RADARR" \
                --arg sa "http://$SERVER_IP:$P_SONARR" --arg sk "$KEY_SONARR" --arg ir "$ND2_ID_RADARR" --arg is "$ND2_ID_SONARR" \
+               --arg wa "http://$SERVER_IP:$P_WHISPARR" --arg wk "${KEY_WHISPARR:-}" --arg iw "$ND2_ID_WHISPARR" \
+               --argjson wh "$([[ $WHISPARR_ENABLED == true && -n ${KEY_WHISPARR:-} ]] && echo true || echo false)" \
                '[{id:$ir, name:"Radarr", profile:"radarr", url:$ra, api_key:$rk},
-                 {id:$is, name:"Sonarr", profile:"sonarr", url:$sa, api_key:$sk}]')"
+                 {id:$is, name:"Sonarr", profile:"sonarr", url:$sa, api_key:$sk}]
+                + (if $wh then [{id:$iw, name:"Whisparr", profile:"whisparr", url:$wa, api_key:$wk}] else [] end)')"
           -e 'INFINIDYSK__IMPORTS__LIBRARY_DIRS=[{"path":"/data/media","arr_path":"/data/media"}]')
     vol+=(-v "$DATA/media:/data/media")
   fi
