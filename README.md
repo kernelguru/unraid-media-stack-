@@ -261,6 +261,8 @@ So funktioniert die Einstellungsseite:
 - **Eigener Login:** Der Bereich ist über HTTP-Basic-Auth geschützt (`DISCOVER_USER`/`DISCOVER_PASS`), getrennt vom App-Admin. Beim Klick auf die Kachel kommt erst dieser Login.
 - **TPDB-Token:** `TPDB_TOKEN` (kostenlos, theporndb.net → Konto → API Tokens; Whisparr selbst braucht keinen). Der Token bleibt serverseitig; der Agent ruft TPDB im Hintergrund auf.
 - Standardmäßig **aus**. Nur im LAN erreichbar wie das übrige Dashboard.
+- **Whisparr-Metadatenquelle:** In Whisparr unter Settings → General die Metadatenquelle für Filme auf **ThePornDB** stellen. Sonst sucht Whisparr bei TMDb und findet die meisten Titel nicht. „Zu Whisparr“ übergibt die TPDB-ID.
+- Funktionen: Filme/Szenen, Sortierung „Neu erschienen“/„Neu bei TPDB“, Laufzeitfilter, echte Filter nach Studio, Darsteller und Kategorie, Nachladen beim Scrollen, Detailansicht, Lieblingsstudios (★) mit eigener Ansicht, Markierung „in Whisparr“. TPDB liefert keine Bewertungen, daher gibt es keine Sortierung nach Qualität.
 
 ## InfiniDysk 2.x (Upgrade)
 

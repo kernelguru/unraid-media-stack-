@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.16.5"
+SCRIPT_VERSION="4.17.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -822,6 +822,15 @@ def docker(method, path, body=None):
 # ---- Whisparr entdecken: TPDB-Proxy + zu Whisparr hinzufügen ----------------------
 TPDB_BASE = "https://api.theporndb.net"
 TPDB_PATHS = ("scenes", "movies", "sites", "performers", "categories", "tags")
+DISC_FAVS = "/state/discover-favs.json"
+disc_lock = threading.Lock()
+disc_filter = {}                 # (kind, art) -> (variante, wertindex) oder None (kein Filter möglich)
+disc_lib = {"t": 0, "ids": set(), "titles": set()}
+DISC_VARIANTS = {
+    "tag": ["tags[]={v}", "tags[{v}]={v}", "tags={v}", "tag_id={v}"],
+    "site": ["site_id={v}", "sites[]={v}", "site={v}"],
+    "perf": ["performers[]={v}", "performer_id={v}", "performers[{v}]={v}", "performer={v}"],
+}
 
 
 def tpdb_get(sub, query):
@@ -845,35 +854,219 @@ def tpdb_get(sub, query):
         return 502, {"error": str(e)[:200]}
 
 
-def whisparr_add(term):
-    base, key = CONF.get("whisparr_url") or "", CONF.get("whisparr_key") or ""
-    if not base or not key:
-        return 503, {"error": "Whisparr nicht konfiguriert"}
+def _ids(o):
+    return {str(o.get(k)) for k in ("id", "_id") if isinstance(o, dict) and o.get(k) is not None}
 
-    def wreq(method, path, body=None):
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(base + path, data=data, method=method,
-              headers={"X-Api-Key": key, "Content-Type": "application/json", "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            raw = r.read().decode(errors="replace")
-            return r.status, (json.loads(raw) if raw else None)
+
+def _disc_match(art, it, v):
+    if art == "tag":
+        return any(v in _ids(t) for t in it.get("tags") or [])
+    if art == "site":
+        s = it.get("site") or {}
+        return v in ({str(it.get("site_id"))} | _ids(s) | {str(s.get("parent_id")), str(s.get("network_id"))})
+    if art == "perf":
+        return any(v in _ids(p) or v in _ids(p.get("parent") or {}) for p in it.get("performers") or [])
+    return False
+
+
+def _disc_q(base, extra):
+    return "&".join(x for x in (base, extra) if x)
+
+
+def disc_filter_param(kind, art, vals):
+    # TPDB dokumentiert die Filter nicht sauber: Varianten durchprobieren, die passende merken.
+    with disc_lock:
+        known = disc_filter.get((kind, art), "?")
+    if known != "?":
+        if known is None:
+            return None
+        var, idx = known
+        v = vals[idx] if idx < len(vals) else vals[0]
+        return var.replace("{v}", urllib.parse.quote(v, safe=""))
+    for idx, v in enumerate(vals):
+        for var in DISC_VARIANTS[art]:
+            param = var.replace("{v}", urllib.parse.quote(v, safe=""))
+            st, r = tpdb_get(kind, _disc_q("per_page=10", param))
+            items = (r or {}).get("data") if isinstance(r, dict) else None
+            if st == 200 and items:
+                hits = sum(1 for it in items if any(_disc_match(art, it, x) for x in vals))
+                if hits >= max(1, int(len(items) * 0.8)):
+                    with disc_lock:
+                        disc_filter[(kind, art)] = (var, idx)
+                    return param
+    with disc_lock:
+        disc_filter[(kind, art)] = None
+    return None
+
+
+def _disc_img(it):
+    p = it.get("posters") if isinstance(it.get("posters"), dict) else {}
+    return p.get("large") or p.get("medium") or it.get("poster") or it.get("image") or it.get("background") or ""
+
+
+def _disc_slim(it, lib):
+    s = it.get("site") or {}
+    title = it.get("title") or ""
+    year = str(it.get("date") or "")[:4]
+    ids = _ids(it)
+    return {
+        "id": it.get("id"), "_id": it.get("_id"), "title": title, "date": it.get("date"),
+        "duration": it.get("duration"), "image": _disc_img(it),
+        "background": it.get("background") or it.get("image") or _disc_img(it),
+        "description": (it.get("description") or "")[:1200],
+        "site": {"id": s.get("id"), "name": s.get("name")} if s else None,
+        "performers": [{"id": p.get("id"), "_id": p.get("_id"), "name": p.get("name")}
+                       for p in (it.get("performers") or [])[:10] if isinstance(p, dict)],
+        "tags": [{"id": t.get("id"), "name": t.get("name")} for t in (it.get("tags") or [])[:20] if isinstance(t, dict)],
+        "in_whisparr": bool(ids & lib["ids"]) or (title.lower(), year) in lib["titles"],
+    }
+
+
+def _wreq(method, path, body=None):
+    base, key = CONF.get("whisparr_url") or "", CONF.get("whisparr_key") or ""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+          headers={"X-Api-Key": key, "Content-Type": "application/json", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read().decode(errors="replace")
+        return r.status, (json.loads(raw) if raw else None)
+
+
+def disc_library(force=False):
+    # was schon in Whisparr ist (TPDB-IDs + Titel/Jahr), 2 Minuten zwischengespeichert
+    with disc_lock:
+        if not force and time.time() - disc_lib["t"] < 120:
+            return disc_lib
+    ids, titles = set(), set()
     try:
-        st, res = wreq("GET", "/api/v3/movie/lookup?term=" + urllib.parse.quote(term))
-        if st != 200 or not res:
-            return 404, {"error": "in Whisparr nicht gefunden"}
-        m = res[0]
-        if m.get("id"):
-            return 200, {"ok": True, "title": m.get("title"), "already": True}
-        st, rf = wreq("GET", "/api/v3/rootfolder")
-        st, qp = wreq("GET", "/api/v3/qualityprofile")
+        st, ms = _wreq("GET", "/api/v3/movie")
+        for m in ms or []:
+            for k in ("tpdbId", "foreignId", "stashId"):
+                if m.get(k) not in (None, "", 0):
+                    ids.add(str(m[k]))
+            titles.add(((m.get("title") or "").lower(), str(m.get("year") or "")))
+    except Exception:
+        pass
+    with disc_lock:
+        disc_lib.update(t=time.time(), ids=ids, titles=titles)
+        return disc_lib
+
+
+def disc_list(qs):
+    g = lambda k: (qs.get(k) or [""])[0].strip()
+    kind = "scenes" if g("kind") == "scenes" else "movies"
+    page = g("page") if g("page").isdigit() else "1"
+    base = "per_page=25&page=" + page
+    if g("order") != "added":
+        base += "&orderBy=recently_released"
+    q, fallback = g("q"), False
+    extra = []
+    for art in ("tag", "site", "perf"):
+        vals = [x for x in g(art).split(",") if x][:2]
+        if not vals:
+            continue
+        param = disc_filter_param(kind, art, vals)
+        if param:
+            extra.append(param)
+        elif g(art + "_name"):
+            q, fallback = g(art + "_name"), True
+    if q:
+        extra.append("q=" + urllib.parse.quote(q))
+    st, r = tpdb_get(kind, _disc_q(base, "&".join(extra)))
+    if st != 200 or not isinstance(r, dict):
+        return st, r if isinstance(r, dict) else {"error": "TPDB %s" % st}
+    items = r.get("data") or []
+    meta = r.get("meta") or {}
+    more = (meta.get("current_page") or 0) < (meta.get("last_page") or 0) if meta.get("last_page") else len(items) >= 25
+    lib = disc_library()
+    return 200, {"data": [_disc_slim(it, lib) for it in items if isinstance(it, dict)], "more": bool(more), "fallback": fallback}
+
+
+def disc_favs():
+    try:
+        with open(DISC_FAVS) as f:
+            d = json.load(f)
+            return [x for x in d if isinstance(x, dict) and x.get("id")][:50]
+    except (OSError, ValueError):
+        return []
+
+
+def disc_fav_set(fid, name, on):
+    with disc_lock:
+        favs = [x for x in disc_favs() if str(x["id"]) != str(fid)]
+        if on:
+            favs.append({"id": str(fid), "name": str(name)[:120]})
+        tmp = DISC_FAVS + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(favs, f)
+        os.replace(tmp, DISC_FAVS)
+    return favs
+
+
+def disc_favfeed(qs):
+    kind = "scenes" if (qs.get("kind") or [""])[0] == "scenes" else "movies"
+    favs = disc_favs()[:20]
+    out, seen = [], set()
+    res = {}
+
+    def one(fv):
+        res[fv["id"]] = disc_list({"kind": [kind], "site": [fv["id"]], "site_name": [fv["name"]]})
+    ts = [threading.Thread(target=one, args=(fv,)) for fv in favs]
+    for t in ts: t.start()
+    for t in ts: t.join(40)
+    for fv in favs:
+        st, r = res.get(fv["id"], (0, {}))
+        for it in (r or {}).get("data") or []:
+            k = it.get("id") or it.get("title")
+            if k not in seen:
+                seen.add(k); out.append(it)
+    out.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
+    return 200, {"data": out[:150], "more": False, "favs": favs}
+
+
+def whisparr_add(tpdb_id, title, kind):
+    if not CONF.get("whisparr_url") or not CONF.get("whisparr_key"):
+        return 503, {"error": "Whisparr nicht konfiguriert"}
+    tries = []
+    if tpdb_id:
+        if kind == "scenes":
+            tries.append("tpdb:%s&itemType=scene" % tpdb_id)
+        tries.append("tpdb:%s" % tpdb_id)
+    if title:
+        tries.append(title)
+    m, tmdb_hint = None, False
+    for t in tries:
+        term, _, extra = t.partition("&")
+        try:
+            st, res = _wreq("GET", "/api/v3/movie/lookup?term=" + urllib.parse.quote(term) + ("&" + extra if extra else ""))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            if "TMDb" in body or "metadata source" in body:
+                tmdb_hint = True
+            continue
+        except Exception as e:
+            return 502, {"error": str(e)[:200]}
+        if st == 200 and res:
+            m = res[0]
+            break
+    if not m:
+        if tmdb_hint:
+            return 409, {"error": "Whisparr: Metadatenquelle auf ThePornDB stellen (Settings → General)"}
+        return 404, {"error": "in Whisparr nicht gefunden"}
+    if m.get("id"):
+        return 200, {"ok": True, "title": m.get("title"), "already": True}
+    try:
+        st, rf = _wreq("GET", "/api/v3/rootfolder")
+        st, qp = _wreq("GET", "/api/v3/qualityprofile")
         if not rf or not qp:
             return 500, {"error": "Root-Ordner oder Qualitätsprofil fehlen in Whisparr"}
         m["qualityProfileId"] = qp[0]["id"]
         m["rootFolderPath"] = rf[0]["path"]
         m["monitored"] = True
         m["addOptions"] = {"searchForMovie": True}
-        st, _ = wreq("POST", "/api/v3/movie", m)
+        st, _ = _wreq("POST", "/api/v3/movie", m)
         if st in (200, 201):
+            disc_library(force=True)
             return 200, {"ok": True, "title": m.get("title")}
         return st, {"error": "Whisparr lehnt das Hinzufügen ab (%s)" % st}
     except urllib.error.HTTPError as e:
@@ -1521,6 +1714,13 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return self.send(200, {"data": data, "offset": size, "job": job_state()})
+        if p in ("/api/discover/list", "/api/discover/favs", "/api/discover/favfeed"):
+            if not self.discover_ok():
+                return self.send(404, {"error": "unbekannt"})
+            qd = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            if p == "/api/discover/favs":
+                return self.send(200, {"favs": disc_favs()})
+            return self.send(*(disc_list(qd) if p == "/api/discover/list" else disc_favfeed(qd)))
         if p == "/api/discover/tpdb":
             if not self.discover_ok():
                 return self.send(404, {"error": "unbekannt"})
@@ -1560,11 +1760,20 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/discover/add":   # eigener Login (nginx Basic-Auth), nicht der App-Admin
             if not self.discover_ok():
                 return self.send(404, {"error": "unbekannt"})
-            term = (b.get("term") or "").strip() if isinstance(b, dict) else ""
-            if not term:
+            title = str(b.get("title") or b.get("term") or "").strip()[:300]
+            tid = str(b.get("tpdb_id") or "").strip()
+            if not re.fullmatch(r"[0-9A-Za-z-]{0,64}", tid):
+                return self.send(400, {"error": "ungültig"})
+            if not title and not tid:
                 return self.send(400, {"error": "kein Titel"})
-            st, data = whisparr_add(term)
-            return self.send(st, data)
+            return self.send(*whisparr_add(tid, title, "scenes" if b.get("kind") == "scenes" else "movies"))
+        if p == "/api/discover/fav":
+            if not self.discover_ok():
+                return self.send(404, {"error": "unbekannt"})
+            fid = str(b.get("id") or "").strip()
+            if not re.fullmatch(r"[0-9A-Za-z-]{1,64}", fid):
+                return self.send(400, {"error": "ungültig"})
+            return self.send(200, {"favs": disc_fav_set(fid, b.get("name") or "", bool(b.get("on")))})
         if not self.authed():
             return self.send(401, {"error": "Anmeldung erforderlich"})
         if p == "/api/logout":
@@ -2960,163 +3169,287 @@ write_dashboard() {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Whisparr entdecken</title>
 <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:#14161a; color:#e8eaed; }
-  header { position:sticky; top:0; background:#1b1e24; padding:12px 16px; border-bottom:1px solid #2a2e37; z-index:5; }
-  h1 { font-size:17px; margin:0 0 8px; }
+  :root { color-scheme: dark; --bg:#14161a; --panel:#1b1e24; --line:#2a2e37; --in:#0f1115; --txt:#e8eaed; --dim:#9aa2ad; --acc:#3a6df0; --ok:#1f7a3d; --err:#7a1f28; --star:#f2b632; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { position:sticky; top:0; background:var(--panel); padding:10px 14px; border-bottom:1px solid var(--line); z-index:5; }
+  h1 { font-size:16px; margin:0 0 8px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  input[type=search] { flex:1; min-width:180px; padding:9px 11px; border-radius:8px; border:1px solid #333a45; background:#0f1115; color:#e8eaed; font-size:15px; }
-  button { padding:8px 12px; border-radius:8px; border:1px solid #333a45; background:#232833; color:#e8eaed; font-size:14px; cursor:pointer; }
-  button.active { background:#3a6df0; border-color:#3a6df0; }
-  button:active { transform:translateY(1px); }
-  .tabs { margin-top:8px; }
-  .seg { display:inline-flex; margin-right:8px; }
+  .row + .row { margin-top:8px; }
+  input[type=search], select { padding:8px 10px; border-radius:8px; border:1px solid #333a45; background:var(--in); color:var(--txt); font-size:14px; }
+  input[type=search] { flex:1; min-width:160px; font-size:15px; }
+  button { padding:8px 11px; border-radius:8px; border:1px solid #333a45; background:#232833; color:var(--txt); font-size:14px; cursor:pointer; }
+  button.active { background:var(--acc); border-color:var(--acc); }
+  button:disabled { opacity:.6; }
+  .seg { display:inline-flex; }
   .seg button { border-radius:0; }
   .seg button:first-child { border-radius:8px 0 0 8px; }
   .seg button:last-child { border-radius:0 8px 8px 0; }
-  main { padding:14px 16px 40px; }
-  .msg { color:#9aa2ad; padding:16px 2px; }
+  .filt { display:flex; gap:6px; flex-wrap:wrap; }
+  .filt span { background:#2b3a66; border-radius:14px; padding:5px 10px; font-size:13px; cursor:pointer; }
+  main { padding:14px 14px 60px; }
+  .msg { color:var(--dim); padding:10px 2px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; position:relative; }
+  .thumb { width:100%; aspect-ratio:2/3; object-fit:cover; background:var(--in); cursor:pointer; display:block; }
+  .badge { position:absolute; top:6px; left:6px; background:var(--ok); font-size:11px; padding:3px 7px; border-radius:10px; }
+  .card .b { padding:8px; display:flex; flex-direction:column; gap:5px; flex:1; }
+  .t { font-size:13px; line-height:1.25; max-height:3.2em; overflow:hidden; cursor:pointer; }
+  .m { font-size:11px; color:var(--dim); }
+  .add { margin-top:auto; font-size:13px; padding:7px 8px; }
+  .add.ok { background:var(--ok); border-color:var(--ok); }
+  .add.err { background:var(--err); border-color:var(--err); font-size:11px; }
   .chips { display:flex; gap:8px; flex-wrap:wrap; }
-  .chip { padding:7px 11px; border-radius:16px; background:#232833; border:1px solid #333a45; cursor:pointer; font-size:13px; }
-  .card { background:#1b1e24; border:1px solid #2a2e37; border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
-  .thumb { width:100%; aspect-ratio:2/3; object-fit:cover; background:#0f1115; }
-  .card .b { padding:8px; display:flex; flex-direction:column; gap:6px; flex:1; }
-  .t { font-size:13px; line-height:1.25; max-height:3.2em; overflow:hidden; }
-  .m { font-size:11px; color:#9aa2ad; }
-  .add { margin-top:auto; }
-  .add.ok { background:#1f7a3d; border-color:#1f7a3d; }
-  .add.err { background:#7a1f28; border-color:#7a1f28; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:7px 11px; border-radius:16px; background:#232833; border:1px solid #333a45; cursor:pointer; font-size:13px; }
+  .star { color:#59606b; cursor:pointer; font-size:16px; line-height:1; }
+  .star.on { color:var(--star); }
+  #sentinel { height:40px; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none; z-index:20; overflow:auto; }
+  .modal.open { display:block; }
+  .sheet { max-width:820px; margin:30px auto; background:var(--panel); border-radius:12px; overflow:hidden; border:1px solid var(--line); }
+  .hero { width:100%; max-height:420px; object-fit:cover; display:block; background:var(--in); }
+  .sheet .c { padding:14px 16px 18px; display:flex; flex-direction:column; gap:10px; }
+  .sheet h2 { margin:0; font-size:18px; }
+  .sheet p { margin:0; color:#c9cdd3; font-size:14px; line-height:1.45; white-space:pre-line; }
+  .x { position:sticky; top:8px; float:right; margin:8px; }
+  .lbl { font-size:12px; color:var(--dim); }
 </style>
 </head>
 <body>
 <header>
   <h1>Whisparr entdecken</h1>
   <form class="row" id="sf">
-    <input type="search" id="q" placeholder="Suchen (Titel, Studio, Darsteller)…" autocomplete="off">
+    <input type="search" id="q" placeholder="Suchen…" autocomplete="off">
     <button type="submit">Suchen</button>
   </form>
-  <div class="row tabs" id="tabs">
-    <span class="seg"><button data-kind="movies" class="active">Filme</button><button data-kind="scenes">Szenen</button></span>
-    <button data-tab="new" class="active">Neu</button>
-    <button data-tab="sites">Studios</button>
-    <button data-tab="performers">Darsteller</button>
-    <button data-tab="categories">Kategorien</button>
+  <div class="row">
+    <span class="seg" id="kind"><button data-k="movies" class="active">Filme</button><button data-k="scenes">Szenen</button></span>
+    <span class="seg" id="tabs">
+      <button data-tab="browse" class="active">Entdecken</button>
+      <button data-tab="favs">★ Studios</button>
+      <button data-tab="sites">Studios</button>
+      <button data-tab="performers">Darsteller</button>
+      <button data-tab="tags">Kategorien</button>
+    </span>
+  </div>
+  <div class="row" id="opts">
+    <select id="order"><option value="released">Neu erschienen</option><option value="added">Neu bei TPDB</option></select>
+    <select id="dur">
+      <option value="0">jede Laufzeit</option><option value="30">ab 30 Min.</option><option value="60">ab 60 Min.</option>
+      <option value="90">ab 90 Min.</option><option value="120">ab 120 Min.</option>
+    </select>
+    <label class="lbl"><input type="checkbox" id="hideown"> ohne Whisparr-Titel</label>
+    <div class="filt" id="filt"></div>
   </div>
 </header>
 <main>
-  <div id="msg" class="msg">Lädt…</div>
+  <div id="msg" class="msg"></div>
+  <input type="search" id="lq" placeholder="Liste filtern…" style="display:none;width:100%;margin-bottom:10px">
   <div id="chips" class="chips"></div>
   <div id="grid" class="grid"></div>
+  <div id="sentinel"></div>
 </main>
+<div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <script>
 const API = "/api/discover";
-const msg = document.getElementById("msg");
-const grid = document.getElementById("grid");
-const chips = document.getElementById("chips");
-let kind = "movies", lastTab = "new", lastTerm = "";
+const $ = id => document.getElementById(id);
+const S = { kind: "movies", tab: "browse", q: "", filters: {}, page: 0, more: false, busy: false, gen: 0, favs: [], shown: 0, lpage: 0, lmore: false, lq: "" };
 
-function tpdb(p, params) {
-  const u = new URLSearchParams(params || {}); u.set("p", p);
-  return fetch(API + "/tpdb?" + u.toString(), { headers: { "Accept": "application/json" } })
-    .then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.error || ("HTTP " + r.status))));
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function getj(path, params) {
+  const u = new URLSearchParams(params || {});
+  return fetch(API + path + "?" + u.toString(), { headers: { "Accept": "application/json" } })
+    .then(r => r.json().catch(() => ({})).then(d => r.ok ? d : Promise.reject(d.error || ("HTTP " + r.status))));
 }
-function img(it) {
-  const p = it.posters || {};
-  return p.large || p.medium || p.small || it.poster || it.image || it.background
-    || (it.background_back) || (typeof p === "string" ? p : "") || "";
+function postj(path, body) {
+  return fetch(API + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Mediastack": "1" }, body: JSON.stringify(body) })
+    .then(r => r.json().catch(() => ({})).then(d => ({ ok: r.ok, d })));
 }
-function meta(it) {
-  const bits = [];
-  if (it.site && it.site.name) bits.push(it.site.name);
-  else if (it.network && it.network.name) bits.push(it.network.name);
-  if (it.date) bits.push(String(it.date).slice(0, 10));
-  return bits.join(" · ");
-}
-function esc(s) { return (s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function mins(sec) { return sec ? Math.round(sec / 60) + " Min." : ""; }
+function meta(it) { return [it.site && it.site.name, it.date && String(it.date).slice(0, 10), mins(it.duration)].filter(Boolean).join(" · "); }
+function isFav(id) { return S.favs.some(f => String(f.id) === String(id)); }
 
-function addToWhisparr(term, btn) {
+function loadFavs() { return getj("/favs").then(d => { S.favs = d.favs || []; }).catch(() => {}); }
+function toggleFav(id, name, el) {
+  const on = !isFav(id);
+  postj("/fav", { id: String(id), name, on }).then(({ ok, d }) => {
+    if (ok) { S.favs = d.favs || []; document.querySelectorAll('.star[data-id="' + CSS.escape(String(id)) + '"]').forEach(s => s.classList.toggle("on", on)); }
+  });
+}
+function starHtml(id, name) { return '<span class="star' + (isFav(id) ? " on" : "") + '" data-id="' + esc(id) + '" data-name="' + esc(name) + '" title="Lieblingsstudio">★</span>'; }
+document.addEventListener("click", e => {
+  const s = e.target.closest(".star");
+  if (s) { e.stopPropagation(); toggleFav(s.dataset.id, s.dataset.name, s); }
+}, true);
+
+function addBtn(it, btn) {
   btn.disabled = true; btn.textContent = "…";
-  fetch(API + "/add", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Mediastack": "1" },
-    body: JSON.stringify({ term })
-  }).then(r => r.json().then(d => ({ ok: r.ok, d })))
-    .then(({ ok, d }) => {
-      if (ok && d.ok) { btn.textContent = d.already ? "schon drin" : "hinzugefügt"; btn.className = "add ok"; }
-      else { btn.textContent = (d.error || "Fehler").slice(0, 24); btn.className = "add err"; btn.disabled = false; }
-    }).catch(() => { btn.textContent = "Fehler"; btn.className = "add err"; btn.disabled = false; });
+  postj("/add", { tpdb_id: it._id || it.id || "", title: it.title, kind: S.kind }).then(({ ok, d }) => {
+    if (ok && d.ok) { btn.textContent = d.already ? "schon in Whisparr" : "hinzugefügt"; btn.className = "add ok"; it.in_whisparr = true; }
+    else { btn.textContent = d.error || "Fehler"; btn.className = "add err"; btn.disabled = false; }
+  }).catch(() => { btn.textContent = "Fehler"; btn.className = "add err"; btn.disabled = false; });
 }
 
-function renderScenes(items) {
-  chips.innerHTML = "";
-  if (!items || !items.length) { grid.innerHTML = ""; msg.textContent = "Nichts gefunden."; return; }
-  msg.textContent = "";
-  grid.innerHTML = "";
-  items.forEach(it => {
-    const title = it.title || it.name || "(ohne Titel)";
-    const card = document.createElement("div"); card.className = "card";
-    const src = img(it);
-    card.innerHTML =
-      (src ? '<img class="thumb" loading="lazy" src="' + esc(src) + '">' : '<div class="thumb"></div>') +
-      '<div class="b"><div class="t">' + esc(title) + '</div>' +
-      '<div class="m">' + esc(meta(it)) + '</div>' +
-      '<button class="add">Zu Whisparr</button></div>';
-    card.querySelector(".add").onclick = e => addToWhisparr(title, e.target);
-    grid.appendChild(card);
+function card(it) {
+  const c = document.createElement("div"); c.className = "card";
+  c.innerHTML = (it.in_whisparr ? '<span class="badge">in Whisparr</span>' : "") +
+    (it.image ? '<img class="thumb" loading="lazy" src="' + esc(it.image) + '">' : '<div class="thumb"></div>') +
+    '<div class="b"><div class="t">' + esc(it.title) + '</div><div class="m">' + esc(meta(it)) + '</div>' +
+    '<button class="add' + (it.in_whisparr ? " ok" : "") + '">' + (it.in_whisparr ? "in Whisparr" : "Zu Whisparr") + '</button></div>';
+  c.querySelector(".thumb").onclick = () => detail(it);
+  c.querySelector(".t").onclick = () => detail(it);
+  const b = c.querySelector(".add");
+  if (it.in_whisparr) b.disabled = true; else b.onclick = () => addBtn(it, b);
+  return c;
+}
+
+function detail(it) {
+  const sh = $("sheet");
+  const site = it.site && it.site.name ? '<span class="chip" data-f="site">' + esc(it.site.name) + " " + starHtml(it.site.id, it.site.name) + "</span>" : "";
+  sh.innerHTML = '<button class="x" id="mx">✕</button>' +
+    (it.background ? '<img class="hero" src="' + esc(it.background) + '">' : "") +
+    '<div class="c"><h2>' + esc(it.title) + '</h2><div class="m">' + esc(meta(it)) + "</div>" +
+    (site ? '<div class="chips">' + site + "</div>" : "") +
+    (it.performers && it.performers.length ? '<div class="lbl">Darsteller</div><div class="chips" id="dp"></div>' : "") +
+    (it.tags && it.tags.length ? '<div class="lbl">Kategorien</div><div class="chips" id="dt"></div>' : "") +
+    (it.description ? "<p>" + esc(it.description) + "</p>" : "") +
+    '<button class="add" id="madd">' + (it.in_whisparr ? "in Whisparr" : "Zu Whisparr") + "</button></div>";
+  const goto = (art, val, name) => { closeModal(); setFilter(art, val, name); };
+  if (site) sh.querySelector('[data-f="site"]').onclick = () => goto("site", String(it.site.id), it.site.name);
+  (it.performers || []).forEach(p => {
+    const c = document.createElement("span"); c.className = "chip"; c.textContent = p.name;
+    c.onclick = () => goto("perf", [p.id, p._id].filter(x => x != null).join(","), p.name); $("dp").appendChild(c);
   });
-}
-
-function renderChips(items, kind) {
-  grid.innerHTML = ""; chips.innerHTML = "";
-  if (!items || !items.length) { msg.textContent = "Nichts gefunden."; return; }
-  msg.textContent = "Tippe auf einen Eintrag, um passende " + (kind === "movies" ? "Filme" : "Szenen") + " zu sehen:";
-  items.forEach(it => {
-    const name = it.name || it.title || "";
-    if (!name) return;
-    const c = document.createElement("div"); c.className = "chip"; c.textContent = name;
-    c.onclick = () => { document.getElementById("q").value = name; runSearch(name); };
-    chips.appendChild(c);
+  (it.tags || []).forEach(t => {
+    const c = document.createElement("span"); c.className = "chip"; c.textContent = t.name;
+    c.onclick = () => goto("tag", String(t.id), t.name); $("dt").appendChild(c);
   });
+  $("mx").onclick = closeModal;
+  const mb = $("madd"); if (it.in_whisparr) mb.disabled = true; else mb.onclick = () => addBtn(it, mb);
+  $("modal").classList.add("open");
 }
+function closeModal() { $("modal").classList.remove("open"); }
+$("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
-function load(url) { msg.textContent = "Lädt…"; grid.innerHTML = ""; chips.innerHTML = ""; return url; }
-
-function runSearch(term) {
-  load();
-  lastTerm = term; lastTab = "";
-  tpdb(kind, { q: term, per_page: 24 }).then(r => renderScenes(r && r.data))
-    .catch(e => { msg.textContent = "Fehler: " + e; });
-}
-function runTab(tab) {
-  load();
-  lastTab = tab; lastTerm = "";
-  if (tab === "new") return tpdb(kind, { per_page: 24 }).then(r => renderScenes(r && r.data)).catch(e => msg.textContent = "Fehler: " + e);
-  const map = { sites: "sites", performers: "performers", categories: "categories" };
-  tpdb(map[tab], { per_page: 60 }).then(r => renderChips(r && r.data, tab)).catch(e => {
-    if (tab === "categories") return tpdb("tags", { per_page: 60 }).then(r => renderChips(r && r.data, tab)).catch(e2 => msg.textContent = "Fehler: " + e2);
-    msg.textContent = "Fehler: " + e;
+const ART_NAME = { site: "Studio", perf: "Darsteller", tag: "Kategorie" };
+function renderFilters() {
+  const f = $("filt"); f.innerHTML = "";
+  Object.entries(S.filters).forEach(([art, v]) => {
+    const s = document.createElement("span"); s.textContent = ART_NAME[art] + ": " + v.name + " ✕";
+    s.onclick = () => { delete S.filters[art]; renderFilters(); startBrowse(); }; f.appendChild(s);
   });
+  if (S.q) {
+    const s = document.createElement("span"); s.textContent = "Suche: " + S.q + " ✕";
+    s.onclick = () => { S.q = ""; $("q").value = ""; renderFilters(); startBrowse(); }; f.appendChild(s);
+  }
+}
+function setFilter(art, val, name) { S.filters[art] = { val, name }; setTab("browse", true); renderFilters(); startBrowse(); }
+
+function passes(it) {
+  const d = +$("dur").value;
+  if (d && (!it.duration || it.duration < d * 60)) return false;
+  if ($("hideown").checked && it.in_whisparr) return false;
+  return true;
 }
 
-document.getElementById("sf").addEventListener("submit", e => {
-  e.preventDefault();
-  const t = document.getElementById("q").value.trim();
-  document.querySelectorAll("#tabs button[data-tab]").forEach(b => b.classList.remove("active"));
-  if (t) runSearch(t);
+function startBrowse() {
+  S.gen++; S.page = 0; S.more = true; S.shown = 0; S.busy = false;
+  $("grid").innerHTML = ""; $("chips").innerHTML = ""; $("lq").style.display = "none"; $("msg").textContent = "Lädt…";
+  if (S.tab === "favs") return loadFavFeed();
+  loadMore();
+}
+function loadMore(batch) {
+  if (S.busy || !S.more || (S.tab !== "browse")) return;
+  S.busy = true; const gen = S.gen; batch = batch || 0;
+  const p = { kind: S.kind, order: $("order").value, page: String(S.page + 1) };
+  if (S.q) p.q = S.q;
+  Object.entries(S.filters).forEach(([art, v]) => { p[art] = v.val; p[art + "_name"] = v.name; });
+  getj("/list", p).then(d => {
+    if (gen !== S.gen) return;
+    S.page++; S.more = !!d.more; S.busy = false;
+    let added = 0;
+    (d.data || []).forEach(it => { if (passes(it)) { $("grid").appendChild(card(it)); added++; } });
+    S.shown += added;
+    const fb = d.fallback ? "Filter wird von TPDB nicht unterstützt – Treffer per Namenssuche. " : "";
+    $("msg").textContent = fb + (S.shown ? "" : (S.more ? "Suche weiter…" : "Nichts gefunden."));
+    // bei strengen Filtern automatisch weiter laden, bis genug da ist
+    if (S.more && added < 8 && batch < 6) return loadMore(batch + 1);
+    checkSentinel();
+  }).catch(e => { if (gen === S.gen) { S.busy = false; $("msg").textContent = "Fehler: " + e; } });
+}
+function loadFavFeed() {
+  const gen = S.gen; S.more = false;
+  if (!S.favs.length) { $("msg").textContent = "Noch keine Lieblingsstudios. Markiere Studios mit ★ – im Tab „Studios“ oder in der Detailansicht."; return; }
+  $("msg").textContent = "Lädt neue Titel aus " + S.favs.length + " Lieblingsstudios…";
+  const ch = $("chips");
+  S.favs.forEach(f => {
+    const c = document.createElement("span"); c.className = "chip"; c.innerHTML = esc(f.name) + " " + starHtml(f.id, f.name);
+    c.onclick = () => setFilter("site", String(f.id), f.name); ch.appendChild(c);
+  });
+  getj("/favfeed", { kind: S.kind }).then(d => {
+    if (gen !== S.gen) return;
+    let n = 0; (d.data || []).forEach(it => { if (passes(it)) { $("grid").appendChild(card(it)); n++; } });
+    $("msg").textContent = n ? "" : "Nichts Neues gefunden.";
+  }).catch(e => { if (gen === S.gen) $("msg").textContent = "Fehler: " + e; });
+}
+
+// Listen: Studios, Darsteller, Kategorien
+function startList() {
+  S.gen++; S.lpage = 0; S.lmore = true; S.busy = false;
+  $("grid").innerHTML = ""; $("chips").innerHTML = ""; $("lq").style.display = ""; $("msg").textContent = "Lädt…";
+  loadListMore();
+}
+function loadListMore() {
+  if (S.busy || !S.lmore) return;
+  S.busy = true; const gen = S.gen; const tab = S.tab;
+  const p = { p: tab, per_page: "25", page: String(S.lpage + 1) };
+  if (S.lq) p.q = S.lq;
+  getj("/tpdb", p).then(r => {
+    if (gen !== S.gen) return;
+    S.busy = false; S.lpage++;
+    const items = (r && r.data) || [];
+    const m = (r && r.meta) || {};
+    S.lmore = m.last_page ? m.current_page < m.last_page : items.length >= 25;
+    items.forEach(it => {
+      const name = it.name || it.title; if (!name) return;
+      const c = document.createElement("span"); c.className = "chip";
+      c.innerHTML = esc(name) + (tab === "sites" ? " " + starHtml(it.id, name) : "");
+      const art = tab === "sites" ? "site" : tab === "performers" ? "perf" : "tag";
+      const val = art === "perf" ? [it.id, it._id].filter(x => x != null).join(",") : String(it.id);
+      c.onclick = () => setFilter(art, val, name);
+      $("chips").appendChild(c);
+    });
+    $("msg").textContent = $("chips").children.length ? "Antippen zeigt passende " + (S.kind === "movies" ? "Filme" : "Szenen") + "." : "Nichts gefunden.";
+    checkSentinel();
+  }).catch(e => { if (gen === S.gen) { S.busy = false; $("msg").textContent = "Fehler: " + e; } });
+}
+let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setTimeout(() => { S.lq = $("lq").value.trim(); startList(); }, 350); });
+
+function setTab(tab, silent) {
+  S.tab = tab;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  $("opts").style.display = (tab === "browse" || tab === "favs") ? "" : "none";
+  if (silent) return;
+  if (tab === "browse" || tab === "favs") startBrowse(); else { S.lq = ""; $("lq").value = ""; startList(); }
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+document.querySelectorAll("#kind button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#kind button").forEach(x => x.classList.toggle("active", x === b));
+  S.kind = b.dataset.k; setTab(S.tab);
 });
-document.querySelectorAll(".seg button").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".seg button").forEach(x => x.classList.remove("active"));
-  b.classList.add("active"); kind = b.dataset.kind;
-  if (lastTerm) runSearch(lastTerm); else runTab(lastTab || "new");
+["order", "dur", "hideown"].forEach(id => $(id).addEventListener("change", startBrowse));
+$("sf").addEventListener("submit", e => {
+  e.preventDefault(); S.q = $("q").value.trim(); setTab("browse", true); renderFilters(); startBrowse();
 });
-document.querySelectorAll("#tabs button[data-tab]").forEach(b => b.onclick = () => {
-  document.querySelectorAll("#tabs button[data-tab]").forEach(x => x.classList.remove("active"));
-  b.classList.add("active");
-  runTab(b.dataset.tab);
-});
-runTab("new");
+
+function checkSentinel() {
+  const r = $("sentinel").getBoundingClientRect();
+  if (r.top < window.innerHeight + 600) { if (S.tab === "browse") loadMore(); else if (S.tab !== "favs") loadListMore(); }
+}
+new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) checkSentinel(); }, { rootMargin: "600px" }).observe($("sentinel"));
+
+loadFavs().then(() => startBrowse());
 </script>
 </body>
 </html>
