@@ -254,6 +254,14 @@ So funktioniert die Einstellungsseite:
 - **deSEC-Token**: braucht Schreibrecht für `_acme-challenge.<Stamm-Subdomain>` (TXT), bei automatischen A-Records auch für deren Namen. Ohne Policies hat der Token vollen Zugriff.
 - Das Dashboard ist über seine HTTPS-Adresse samt Knöpfen erreichbar, die App-Links zeigen auf die HTTPS-Adressen. Zoraxy läuft unabhängig daneben.
 
+## Whisparr entdecken (TPDB)
+
+`WHISPARR_DISCOVER=true` (nur mit Whisparr) blendet im Dashboard die Kachel **„Whisparr entdecken“** ein. Dahinter ein eigener Bereich mit Suche, „Neu“, Studios, Darstellern und Kategorien aus **ThePornDB (TPDB)** und einem Knopf **„Zu Whisparr“** (legt den Titel an, überwacht, Suche angestoßen).
+
+- **Eigener Login:** Der Bereich ist über HTTP-Basic-Auth geschützt (`DISCOVER_USER`/`DISCOVER_PASS`), getrennt vom App-Admin. Beim Klick auf die Kachel kommt erst dieser Login.
+- **TPDB-Token:** `TPDB_TOKEN` (derselbe wie in Whisparr, von theporndb.net → API). Der Token bleibt serverseitig; der Agent ruft TPDB im Hintergrund auf.
+- Standardmäßig **aus**. Nur im LAN erreichbar wie das übrige Dashboard.
+
 ## InfiniDysk 2.x (Upgrade)
 
 Standard ist weiterhin InfiniDysk 1.x. Den Umstieg auf 2.x (Neuentwicklung in Rust, Image `infinidysk-next`, ein Port, eingebauter FUSE-Mount) startest du im Dashboard unter *System → InfiniDysk 2.x* oder mit `bash mediastack.sh infinidysk-upgrade`.

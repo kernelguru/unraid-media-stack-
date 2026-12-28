@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.15.2"
+SCRIPT_VERSION="4.16.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -295,7 +295,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -813,6 +813,69 @@ def docker(method, path, body=None):
         return r.status, json.loads(raw) if raw else None
     except ValueError:
         return r.status, raw.decode(errors="replace")
+
+
+# ---- Whisparr entdecken: TPDB-Proxy + zu Whisparr hinzufügen ----------------------
+TPDB_BASE = "https://api.theporndb.net"
+TPDB_PATHS = ("scenes", "movies", "sites", "performers", "categories", "tags")
+
+
+def tpdb_get(sub, query):
+    tok = CONF.get("tpdb_token") or ""
+    if not tok:
+        return 503, {"error": "TPDB-Token fehlt (Einstellungen -> ThePornDB API-Token)"}
+    parts = [x for x in (sub or "").strip("/").split("/") if x]
+    if not parts or parts[0] not in TPDB_PATHS or len(parts) > 2:
+        return 400, {"error": "Pfad nicht erlaubt"}
+    url = TPDB_BASE + "/" + "/".join(urllib.parse.quote(x, safe="") for x in parts)
+    if query:
+        url += "?" + query
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok,
+          "Accept": "application/json", "User-Agent": "mediastack-discover"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, json.loads(r.read().decode(errors="replace") or "null")
+    except urllib.error.HTTPError as e:
+        return e.code, {"error": "TPDB %s" % e.code}
+    except Exception as e:
+        return 502, {"error": str(e)[:200]}
+
+
+def whisparr_add(term):
+    base, key = CONF.get("whisparr_url") or "", CONF.get("whisparr_key") or ""
+    if not base or not key:
+        return 503, {"error": "Whisparr nicht konfiguriert"}
+
+    def wreq(method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(base + path, data=data, method=method,
+              headers={"X-Api-Key": key, "Content-Type": "application/json", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read().decode(errors="replace")
+            return r.status, (json.loads(raw) if raw else None)
+    try:
+        st, res = wreq("GET", "/api/v3/movie/lookup?term=" + urllib.parse.quote(term))
+        if st != 200 or not res:
+            return 404, {"error": "in Whisparr nicht gefunden"}
+        m = res[0]
+        if m.get("id"):
+            return 200, {"ok": True, "title": m.get("title"), "already": True}
+        st, rf = wreq("GET", "/api/v3/rootfolder")
+        st, qp = wreq("GET", "/api/v3/qualityprofile")
+        if not rf or not qp:
+            return 500, {"error": "Root-Ordner oder Qualitätsprofil fehlen in Whisparr"}
+        m["qualityProfileId"] = qp[0]["id"]
+        m["rootFolderPath"] = rf[0]["path"]
+        m["monitored"] = True
+        m["addOptions"] = {"searchForMovie": True}
+        st, _ = wreq("POST", "/api/v3/movie", m)
+        if st in (200, 201):
+            return 200, {"ok": True, "title": m.get("title")}
+        return st, {"error": "Whisparr lehnt das Hinzufügen ab (%s)" % st}
+    except urllib.error.HTTPError as e:
+        return e.code, {"error": "Whisparr %s" % e.code}
+    except Exception as e:
+        return 502, {"error": str(e)[:200]}
 
 
 def local_version():
@@ -1454,6 +1517,15 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return self.send(200, {"data": data, "offset": size, "job": job_state()})
+        if p == "/api/discover/tpdb":
+            if not CONF.get("discover"):
+                return self.send(404, {"error": "unbekannt"})
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            qs = urllib.parse.parse_qsl(q, keep_blank_values=True)
+            sub = next((v for k, v in qs if k == "p"), "")
+            rest = urllib.parse.urlencode([(k, v) for k, v in qs if k != "p"])
+            st, data = tpdb_get(sub, rest)
+            return self.send(st, data)
         self.send(404, {"error": "unbekannt"})
 
     def do_POST(self):
@@ -1533,6 +1605,14 @@ class H(BaseHTTPRequestHandler):
             if a in ("full-update", "self-update") and r[0] == 200:
                 images["t"] = 0          # nach dem Lauf neu prüfen
             return self.send(*r)
+        if p == "/api/discover/add":
+            if not CONF.get("discover"):
+                return self.send(404, {"error": "unbekannt"})
+            term = (b.get("term") or "").strip() if isinstance(b, dict) else ""
+            if not term:
+                return self.send(400, {"error": "kein Titel"})
+            st, data = whisparr_add(term)
+            return self.send(st, data)
         if p == "/api/restart":
             c = b.get("container")
             if c == "mediastack-agent":
@@ -1562,10 +1642,13 @@ PYAGENT
   jq -n --arg u "$ADMIN_USER" --arg p "$ADMIN_PASS" --arg st "$AGENT_STATE" --arg self "$SELF" \
         --arg dir "$SCRIPT_DIR" --arg name "$(basename "$SELF")" --arg repo "$REPO_RAW" --arg img "$IMG_JOB" --arg tz "$TZ" --arg ght "${GITHUB_TOKEN:-}" \
         --arg gu "${GOTIFY_URL:-}" --arg gt "${GOTIFY_TOKEN:-}" --argjson gp "${GOTIFY_PRIORITY:-5}" \
+        --arg tpdb "${TPDB_TOKEN:-}" --arg wu "http://$SERVER_IP:$P_WHISPARR" \
+        --arg wk "$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$APPDATA/whisparr/config.xml" 2>/dev/null)" \
+        --argjson disc "$([[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true ]] && echo true || echo false)" \
         --argjson ndv "$(nd_ver)" --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
             --arg ip "${PROXY_IP:-$SERVER_IP}" '{domain:$d, challenge:$c, provider:$pv, ip:$ip}' || echo null)" \
         --args '{proxy:$px, user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # Einstellungsseite: Schema, DNS-Anbieter, gesperrte Schlüssel, aktuelle Werte
@@ -2236,10 +2319,29 @@ PROVIDERS
     [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || { warn "DASHBOARD_ALLOW_NETS: '$ip' ist keine IPv4-Adresse – ignoriert"; continue; }
     allow+="allow $ip; "
   done
+  # Whisparr entdecken: eigener Login über Basic-Auth, htpasswd immer vorhanden (für den Mount)
+  local disc=""; : > "$STATE_DIR/discover.htpasswd"; chmod 640 "$STATE_DIR/discover.htpasswd" 2>/dev/null || true
+  if [[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true && -n $DISCOVER_USER && -n $DISCOVER_PASS && -n ${TPDB_TOKEN:-} ]]; then
+    printf '%s:{SHA}%s\n' "$DISCOVER_USER" "$(printf '%s' "$DISCOVER_PASS" | openssl sha1 -binary | base64)" > "$STATE_DIR/discover.htpasswd"
+    chmod 640 "$STATE_DIR/discover.htpasswd"
+    disc="  location = /discover { return 301 /discover/; }
+  location /discover/ {
+    auth_basic \"Whisparr entdecken\"; auth_basic_user_file /etc/nginx/discover.htpasswd;
+    alias /usr/share/nginx/html/discover/; index index.html;
+  }
+  location /api/discover/ {
+    auth_basic \"Whisparr entdecken\"; auth_basic_user_file /etc/nginx/discover.htpasswd;
+    allow 127.0.0.0/8; allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; ${allow}deny all;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set \$agent http://mediastack-agent:8091;
+    proxy_pass \$agent; proxy_set_header Host \$http_host; proxy_buffering off;
+    proxy_read_timeout 60s; client_max_body_size 64k;
+  }"
+  fi
   {
     printf '%s' "$realip"
     printf 'geo $realip_remote_addr $ms_trusted {\n  default 0;\n%s}\n' "$trust"
-    sed "s|@ALLOW@|$allow|" <<'NGX'
+    sed "s|@ALLOW@|$allow|" <<'NGX' | DISC_BLOCK="$disc" awk '/@DISCOVER@/{print ENVIRON["DISC_BLOCK"]; next} {print}'
 map "$ms_trusted|$http_x_forwarded_host" $ms_fwdhost { default ""; "~^1\|(?<h>.+)$" $h; }
 server {
   listen 80;
@@ -2261,6 +2363,7 @@ server {
     proxy_read_timeout 120s;
     client_max_body_size 32k;
   }
+  @DISCOVER@
 }
 NGX
   } > "$STATE_DIR/dashboard-nginx.conf"
@@ -2799,6 +2902,171 @@ write_dashboard() {
     jq --arg u "http://$SERVER_IP:$P_WHISPARR/" --arg i "$ICON/whisparr.png" --arg k "$wkey" \
        '.apps += [{name:"Whisparr", desc:"Adult", url:$u, ping:($u + "ping"), icon:$i, key:$k}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
+  # Whisparr entdecken: Kachel verlinkt auf /discover/ (eigener Login via Basic-Auth)
+  if [[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true && -n $DISCOVER_USER && -n $DISCOVER_PASS && -n ${TPDB_TOKEN:-} ]]; then
+    mkdir -p "$DASH_DIR/discover"
+    cat > "$DASH_DIR/discover/index.html" <<'DISCHTML'
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whisparr entdecken</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:#14161a; color:#e8eaed; }
+  header { position:sticky; top:0; background:#1b1e24; padding:12px 16px; border-bottom:1px solid #2a2e37; z-index:5; }
+  h1 { font-size:17px; margin:0 0 8px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input[type=search] { flex:1; min-width:180px; padding:9px 11px; border-radius:8px; border:1px solid #333a45; background:#0f1115; color:#e8eaed; font-size:15px; }
+  button { padding:8px 12px; border-radius:8px; border:1px solid #333a45; background:#232833; color:#e8eaed; font-size:14px; cursor:pointer; }
+  button.active { background:#3a6df0; border-color:#3a6df0; }
+  button:active { transform:translateY(1px); }
+  .tabs { margin-top:8px; }
+  main { padding:14px 16px 40px; }
+  .msg { color:#9aa2ad; padding:16px 2px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { padding:7px 11px; border-radius:16px; background:#232833; border:1px solid #333a45; cursor:pointer; font-size:13px; }
+  .card { background:#1b1e24; border:1px solid #2a2e37; border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
+  .thumb { width:100%; aspect-ratio:2/3; object-fit:cover; background:#0f1115; }
+  .card .b { padding:8px; display:flex; flex-direction:column; gap:6px; flex:1; }
+  .t { font-size:13px; line-height:1.25; max-height:3.2em; overflow:hidden; }
+  .m { font-size:11px; color:#9aa2ad; }
+  .add { margin-top:auto; }
+  .add.ok { background:#1f7a3d; border-color:#1f7a3d; }
+  .add.err { background:#7a1f28; border-color:#7a1f28; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Whisparr entdecken</h1>
+  <form class="row" id="sf">
+    <input type="search" id="q" placeholder="Suchen (Titel, Studio, Darsteller)…" autocomplete="off">
+    <button type="submit">Suchen</button>
+  </form>
+  <div class="row tabs" id="tabs">
+    <button data-tab="new" class="active">Neu</button>
+    <button data-tab="sites">Studios</button>
+    <button data-tab="performers">Darsteller</button>
+    <button data-tab="categories">Kategorien</button>
+  </div>
+</header>
+<main>
+  <div id="msg" class="msg">Lädt…</div>
+  <div id="chips" class="chips"></div>
+  <div id="grid" class="grid"></div>
+</main>
+<script>
+const API = "/api/discover";
+const msg = document.getElementById("msg");
+const grid = document.getElementById("grid");
+const chips = document.getElementById("chips");
+
+function tpdb(p, params) {
+  const u = new URLSearchParams(params || {}); u.set("p", p);
+  return fetch(API + "/tpdb?" + u.toString(), { headers: { "Accept": "application/json" } })
+    .then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.error || ("HTTP " + r.status))));
+}
+function img(it) {
+  const p = it.posters || {};
+  return p.large || p.medium || p.small || it.poster || it.image || it.background
+    || (it.background_back) || (typeof p === "string" ? p : "") || "";
+}
+function meta(it) {
+  const bits = [];
+  if (it.site && it.site.name) bits.push(it.site.name);
+  else if (it.network && it.network.name) bits.push(it.network.name);
+  if (it.date) bits.push(String(it.date).slice(0, 10));
+  return bits.join(" · ");
+}
+function esc(s) { return (s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function addToWhisparr(term, btn) {
+  btn.disabled = true; btn.textContent = "…";
+  fetch(API + "/add", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mediastack": "1" },
+    body: JSON.stringify({ term })
+  }).then(r => r.json().then(d => ({ ok: r.ok, d })))
+    .then(({ ok, d }) => {
+      if (ok && d.ok) { btn.textContent = d.already ? "schon drin" : "hinzugefügt"; btn.className = "add ok"; }
+      else { btn.textContent = (d.error || "Fehler").slice(0, 24); btn.className = "add err"; btn.disabled = false; }
+    }).catch(() => { btn.textContent = "Fehler"; btn.className = "add err"; btn.disabled = false; });
+}
+
+function renderScenes(items) {
+  chips.innerHTML = "";
+  if (!items || !items.length) { grid.innerHTML = ""; msg.textContent = "Nichts gefunden."; return; }
+  msg.textContent = "";
+  grid.innerHTML = "";
+  items.forEach(it => {
+    const title = it.title || it.name || "(ohne Titel)";
+    const card = document.createElement("div"); card.className = "card";
+    const src = img(it);
+    card.innerHTML =
+      (src ? '<img class="thumb" loading="lazy" src="' + esc(src) + '">' : '<div class="thumb"></div>') +
+      '<div class="b"><div class="t">' + esc(title) + '</div>' +
+      '<div class="m">' + esc(meta(it)) + '</div>' +
+      '<button class="add">Zu Whisparr</button></div>';
+    card.querySelector(".add").onclick = e => addToWhisparr(title, e.target);
+    grid.appendChild(card);
+  });
+}
+
+function renderChips(items, kind) {
+  grid.innerHTML = ""; chips.innerHTML = "";
+  if (!items || !items.length) { msg.textContent = "Nichts gefunden."; return; }
+  msg.textContent = "Tippe auf einen Eintrag, um passende Szenen zu sehen:";
+  items.forEach(it => {
+    const name = it.name || it.title || "";
+    if (!name) return;
+    const c = document.createElement("div"); c.className = "chip"; c.textContent = name;
+    c.onclick = () => { document.getElementById("q").value = name; runSearch(name); };
+    chips.appendChild(c);
+  });
+}
+
+function load(url) { msg.textContent = "Lädt…"; grid.innerHTML = ""; chips.innerHTML = ""; return url; }
+
+function runSearch(term) {
+  load();
+  tpdb("scenes", { q: term, per_page: 24 }).then(r => renderScenes(r && r.data))
+    .catch(e => { msg.textContent = "Fehler: " + e; });
+}
+function runTab(tab) {
+  load();
+  if (tab === "new") return tpdb("scenes", { per_page: 24 }).then(r => renderScenes(r && r.data)).catch(e => msg.textContent = "Fehler: " + e);
+  const map = { sites: "sites", performers: "performers", categories: "categories" };
+  tpdb(map[tab], { per_page: 60 }).then(r => renderChips(r && r.data, tab)).catch(e => {
+    if (tab === "categories") return tpdb("tags", { per_page: 60 }).then(r => renderChips(r && r.data, tab)).catch(e2 => msg.textContent = "Fehler: " + e2);
+    msg.textContent = "Fehler: " + e;
+  });
+}
+
+document.getElementById("sf").addEventListener("submit", e => {
+  e.preventDefault();
+  const t = document.getElementById("q").value.trim();
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.remove("active"));
+  if (t) runSearch(t);
+});
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  runTab(b.dataset.tab);
+});
+runTab("new");
+</script>
+</body>
+</html>
+DISCHTML
+    chmod 644 "$DASH_DIR/discover/index.html"
+    jq --arg u "http://$SERVER_IP:$P_DASHBOARD/discover/" --arg i "$ICON/whisparr.png" \
+       '.apps += [{name:"Whisparr entdecken", desc:"TPDB-Suche \u2192 zu Whisparr (eigener Login)", url:$u, ping:$u, icon:$i, discover:true}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  else
+    rm -rf "$DASH_DIR/discover"
   fi
   # Mit dem eingebauten Mount von InfiniDysk 2.x läuft kein rclone -> kein Eintrag
   if [[ $RCLONE_RC == true ]] && ! nd_fuse; then
@@ -6720,7 +6988,8 @@ if [[ $DASHBOARD_ENABLED == true ]]; then
   start_agent
   run_ct dashboard "$P_DASHBOARD" "$ICON/homepage.png" -- \
     --network mediastack -p "$P_DASHBOARD:80" -v "$DASH_DIR:/usr/share/nginx/html:ro" \
-    -v "$STATE_DIR/dashboard-nginx.conf:/etc/nginx/conf.d/default.conf:ro" "$IMG_DASHBOARD"
+    -v "$STATE_DIR/dashboard-nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+    -v "$STATE_DIR/discover.htpasswd:/etc/nginx/discover.htpasswd:ro" "$IMG_DASHBOARD"
   # geänderte nginx-Konfig übernehmen (Datei ist eingebunden, ändert den Hash nicht)
   docker exec dashboard nginx -s reload >/dev/null 2>&1 \
     || warn "  nginx konnte die Konfiguration nicht laden – Prüfen: docker exec dashboard nginx -t"
