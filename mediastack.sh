@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.17.0"
+SCRIPT_VERSION="4.17.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -823,6 +823,10 @@ def docker(method, path, body=None):
 TPDB_BASE = "https://api.theporndb.net"
 TPDB_PATHS = ("scenes", "movies", "sites", "performers", "categories", "tags")
 DISC_FAVS = "/state/discover-favs.json"
+DISC_FILTERS = "/state/discover-filters.json"   # erkannte Filter-Schreibweisen (übersteht Neustarts)
+TPDB_TTL, TPDB_GAP = 900, 0.6                 # Zwischenspeicher 15 Min., mind. 0,6 s zwischen Anfragen
+tpdb_cache, tpdb_last = {}, {"t": 0.0}
+tpdb_lock, tpdb_gate = threading.Lock(), threading.Lock()
 disc_lock = threading.Lock()
 disc_filter = {}                 # (kind, art) -> (variante, wertindex) oder None (kein Filter möglich)
 disc_lib = {"t": 0, "ids": set(), "titles": set()}
@@ -843,15 +847,41 @@ def tpdb_get(sub, query):
     url = TPDB_BASE + "/" + "/".join(urllib.parse.quote(x, safe="") for x in parts)
     if query:
         url += "?" + query
+    now = time.time()
+    with tpdb_lock:
+        hit = tpdb_cache.get(url)
+        if hit and now - hit[0] < TPDB_TTL:
+            return 200, hit[1]
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok,
           "Accept": "application/json", "User-Agent": "mediastack-discover"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return r.status, json.loads(r.read().decode(errors="replace") or "null")
-    except urllib.error.HTTPError as e:
-        return e.code, {"error": "TPDB %s" % e.code}
-    except Exception as e:
-        return 502, {"error": str(e)[:200]}
+    for attempt in range(3):
+        with tpdb_gate:                      # nacheinander und mit Mindestabstand – TPDB drosselt (429)
+            wait = TPDB_GAP - (time.time() - tpdb_last["t"])
+            if wait > 0:
+                time.sleep(wait)
+            tpdb_last["t"] = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode(errors="replace") or "null")
+            with tpdb_lock:
+                if len(tpdb_cache) > 400:
+                    for k in sorted(tpdb_cache, key=lambda k: tpdb_cache[k][0])[:100]:
+                        tpdb_cache.pop(k, None)
+                tpdb_cache[url] = (time.time(), data)
+            return r.status, data
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 2:
+                try:
+                    ra = float(e.headers.get("Retry-After") or 0)
+                except ValueError:
+                    ra = 0
+                time.sleep(min(max(ra, 2 * (attempt + 1)), 8))
+                continue
+            if e.code == 429:
+                return 429, {"error": "TPDB bremst gerade (zu viele Anfragen) – kurz warten"}
+            return e.code, {"error": "TPDB %s" % e.code}
+        except Exception as e:
+            return 502, {"error": str(e)[:200]}
 
 
 def _ids(o):
@@ -871,6 +901,27 @@ def _disc_match(art, it, v):
 
 def _disc_q(base, extra):
     return "&".join(x for x in (base, extra) if x)
+
+
+def disc_filters_save():
+    try:
+        with disc_lock:
+            d = {"%s|%s" % k: v for k, v in disc_filter.items()}
+        with open(DISC_FILTERS + ".tmp", "w") as f:
+            json.dump(d, f)
+        os.replace(DISC_FILTERS + ".tmp", DISC_FILTERS)
+    except OSError:
+        pass
+
+
+def disc_filters_load():
+    try:
+        with open(DISC_FILTERS) as f:
+            for k, v in json.load(f).items():
+                kind, _, art = k.partition("|")
+                disc_filter[(kind, art)] = tuple(v) if v else None
+    except (OSError, ValueError):
+        pass
 
 
 def disc_filter_param(kind, art, vals):
@@ -893,10 +944,17 @@ def disc_filter_param(kind, art, vals):
                 if hits >= max(1, int(len(items) * 0.8)):
                     with disc_lock:
                         disc_filter[(kind, art)] = (var, idx)
+                    disc_filters_save()
                     return param
+            elif st == 429:
+                return None                  # gedrosselt: nichts merken, später neu erkennen
     with disc_lock:
         disc_filter[(kind, art)] = None
+    disc_filters_save()
     return None
+
+
+disc_filters_load()
 
 
 def _disc_img(it):
@@ -3424,7 +3482,14 @@ function loadListMore() {
     checkSentinel();
   }).catch(e => { if (gen === S.gen) { S.busy = false; $("msg").textContent = "Fehler: " + e; } });
 }
-let lqT; $("lq").addEventListener("input", () => { clearTimeout(lqT); lqT = setTimeout(() => { S.lq = $("lq").value.trim(); startList(); }, 350); });
+let lqT; $("lq").addEventListener("input", () => {
+  clearTimeout(lqT);
+  lqT = setTimeout(() => {
+    const v = $("lq").value.trim();
+    if (v === S.lq || (v.length === 1)) return;   // erst ab 2 Zeichen, gleiche Eingabe nicht erneut
+    S.lq = v; startList();
+  }, 800);
+});
 
 function setTab(tab, silent) {
   S.tab = tab;
