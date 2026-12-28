@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.16.2"
+SCRIPT_VERSION="4.16.3"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1919,7 +1919,7 @@ PYAGENT
   "group": "Add-ons",
   "label": "… ThePornDB API-Token",
   "type": "secret",
-  "help": "theporndb.net → Profil → API-Tokens (derselbe wie in Whisparr)",
+  "help": "kostenlos: theporndb.net → Konto → API Tokens (Whisparr selbst braucht keinen)",
   "effect": "Dashboard wird neu geschrieben"
  },
  {
@@ -2321,7 +2321,7 @@ PROVIDERS
       local -n _arr=$_k; _v=$(IFS='|'; echo "${_arr[*]}"); unset -n _arr
     else _v=${!_k:-}; fi
     case $_k in
-      DESEC_TOKEN|GOTIFY_TOKEN|RC_PASS|GITHUB_TOKEN)
+      DESEC_TOKEN|GOTIFY_TOKEN|RC_PASS|GITHUB_TOKEN|TORBOX_API_KEY|TPDB_TOKEN|DISCOVER_PASS)
         _vals=$(jq --arg k "$_k" --argjson s "$([[ -n $_v ]] && echo true || echo false)" '.[$k] = {set: $s}' <<<"$_vals") ;;
       PROXY_DNS_CREDS)
         _vals=$(jq --arg k "$_k" --arg v "$_v" '.[$k] = {set: ($v != ""), keys: [$v | split(";")[] | select(. != "") | split("=")[0]]}' <<<"$_vals") ;;
@@ -2358,6 +2358,7 @@ PROVIDERS
   if [[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true && -n $DISCOVER_USER && -n $DISCOVER_PASS && -n ${TPDB_TOKEN:-} ]]; then
     printf '%s:{SHA}%s\n' "$DISCOVER_USER" "$(printf '%s' "$DISCOVER_PASS" | openssl sha1 -binary | base64)" > "$STATE_DIR/discover.htpasswd"
     chmod 640 "$STATE_DIR/discover.htpasswd"
+    chown 101:101 "$STATE_DIR/discover.htpasswd" 2>/dev/null || chmod 644 "$STATE_DIR/discover.htpasswd"  # nginx-Worker (UID 101) muss lesen
     disc="  location = /discover { return 301 /discover/; }
   location /discover/ {
     auth_basic \"Whisparr entdecken\"; auth_basic_user_file /etc/nginx/discover.htpasswd;

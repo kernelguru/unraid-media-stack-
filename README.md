@@ -259,7 +259,7 @@ So funktioniert die Einstellungsseite:
 `WHISPARR_DISCOVER=true` (nur mit Whisparr) blendet im Dashboard die Kachel **„Whisparr entdecken“** ein. Dahinter ein eigener Bereich mit Suche, „Neu“, Studios, Darstellern und Kategorien aus **ThePornDB (TPDB)** und einem Knopf **„Zu Whisparr“** (legt den Titel an, überwacht, Suche angestoßen).
 
 - **Eigener Login:** Der Bereich ist über HTTP-Basic-Auth geschützt (`DISCOVER_USER`/`DISCOVER_PASS`), getrennt vom App-Admin. Beim Klick auf die Kachel kommt erst dieser Login.
-- **TPDB-Token:** `TPDB_TOKEN` (derselbe wie in Whisparr, von theporndb.net → API). Der Token bleibt serverseitig; der Agent ruft TPDB im Hintergrund auf.
+- **TPDB-Token:** `TPDB_TOKEN` (kostenlos, theporndb.net → Konto → API Tokens; Whisparr selbst braucht keinen). Der Token bleibt serverseitig; der Agent ruft TPDB im Hintergrund auf.
 - Standardmäßig **aus**. Nur im LAN erreichbar wie das übrige Dashboard.
 
 ## InfiniDysk 2.x (Upgrade)
