@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.15.1"
+SCRIPT_VERSION="4.15.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -4349,7 +4349,7 @@ nd_verify() {
   for i in $(seq 1 40); do host_healthy && break; sleep 3; done
   host_healthy || { ND_FAIL="Mount $MOUNT_HOST auf dem Host nicht sichtbar (/dev/fuse im Container verfügbar?)"; return 1; }
   log "  Mount auf dem Host ok"
-  for c in radarr sonarr "$MS_CT"; do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr); do
     exists "$c" && running "$c" || continue
     timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>/dev/null | grep -q completed-symlinks && continue
     docker restart "$c" >/dev/null; sleep 8
@@ -4585,7 +4585,7 @@ check_chain() {
     FIX=fix_mount; FIX_DESC="Mount aufräumen, rclone + Radarr/Sonarr/Jellyfin neu starten"; return 1; fi
   ok "Mount auf dem Host ($MOUNT_HOST)"
 
-  for c in radarr sonarr "$MS_CT"; do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr); do
     exists "$c" && running "$c" || continue
     out=$(timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>&1 || true)
     if has_content "$out"; then ok "Mount in $c"; else bad "Mount in $c leer"; broken+=("$c"); fi
@@ -4617,7 +4617,7 @@ fix_propagation() {
   docker start rclone-nzbdav >/dev/null || return 1
   wait_ct_mount || { dmsg "    rclone hat nicht gemountet – docker logs rclone-nzbdav"; return 1; }
   sleep 2
-  fix_restart_apps radarr sonarr "$MS_CT"
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr)
 }
 # Plugin-Modus: Mount neu aufbauen, dann Apps neu starten
 fix_host_mount() {
@@ -4625,7 +4625,7 @@ fix_host_mount() {
   prep_mount
   host_mount || { dmsg "    rclone-Mount fehlgeschlagen – Log: $STATE_DIR/rclone.log"; return 1; }
   sleep 2
-  fix_restart_apps radarr sonarr "$MS_CT"
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr)
 }
 # 2.x: Mount gehört zu InfiniDysk -> neu starten, warten, Apps neu starten
 fix_nd_mount() {
@@ -4633,7 +4633,7 @@ fix_nd_mount() {
   docker restart infinidysk >/dev/null || return 1
   for i in $(seq 1 40); do host_healthy && break; sleep 3; done
   host_healthy || { dmsg "    InfiniDysk hat nicht gemountet – docker logs infinidysk"; return 1; }
-  fix_restart_apps radarr sonarr "$MS_CT"
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr)
 }
 fix_mount() { if nd_fuse; then fix_nd_mount; elif host_mode; then fix_host_mount; else fix_propagation; fi; }
 write_conf() { if [[ $RCLONE_MODE == plugin ]]; then write_plugin_remote; else write_rclone_conf; fi; }
@@ -5267,7 +5267,7 @@ fi   # nd_fuse / RCLONE_MODE
 
 # Container, die vor der Korrektur liefen, sehen den Mount erst nach Neustart
 if (( MOUNT_FIXED )); then
-  for c in radarr sonarr "$MS_CT"; do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr); do
     exists "$c" && docker restart "$c" >/dev/null && log "$c neu gestartet (Mount)"
   done
 fi
