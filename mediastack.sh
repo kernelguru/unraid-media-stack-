@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.16.3"
+SCRIPT_VERSION="4.16.4"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2960,6 +2960,10 @@ write_dashboard() {
   button.active { background:#3a6df0; border-color:#3a6df0; }
   button:active { transform:translateY(1px); }
   .tabs { margin-top:8px; }
+  .seg { display:inline-flex; margin-right:8px; }
+  .seg button { border-radius:0; }
+  .seg button:first-child { border-radius:8px 0 0 8px; }
+  .seg button:last-child { border-radius:0 8px 8px 0; }
   main { padding:14px 16px 40px; }
   .msg { color:#9aa2ad; padding:16px 2px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
@@ -2983,6 +2987,7 @@ write_dashboard() {
     <button type="submit">Suchen</button>
   </form>
   <div class="row tabs" id="tabs">
+    <span class="seg"><button data-kind="movies" class="active">Filme</button><button data-kind="scenes">Szenen</button></span>
     <button data-tab="new" class="active">Neu</button>
     <button data-tab="sites">Studios</button>
     <button data-tab="performers">Darsteller</button>
@@ -2999,6 +3004,7 @@ const API = "/api/discover";
 const msg = document.getElementById("msg");
 const grid = document.getElementById("grid");
 const chips = document.getElementById("chips");
+let kind = "movies", lastTab = "new", lastTerm = "";
 
 function tpdb(p, params) {
   const u = new URLSearchParams(params || {}); u.set("p", p);
@@ -3054,7 +3060,7 @@ function renderScenes(items) {
 function renderChips(items, kind) {
   grid.innerHTML = ""; chips.innerHTML = "";
   if (!items || !items.length) { msg.textContent = "Nichts gefunden."; return; }
-  msg.textContent = "Tippe auf einen Eintrag, um passende Szenen zu sehen:";
+  msg.textContent = "Tippe auf einen Eintrag, um passende " + (kind === "movies" ? "Filme" : "Szenen") + " zu sehen:";
   items.forEach(it => {
     const name = it.name || it.title || "";
     if (!name) return;
@@ -3068,12 +3074,14 @@ function load(url) { msg.textContent = "Lädt…"; grid.innerHTML = ""; chips.in
 
 function runSearch(term) {
   load();
-  tpdb("scenes", { q: term, per_page: 24 }).then(r => renderScenes(r && r.data))
+  lastTerm = term; lastTab = "";
+  tpdb(kind, { q: term, per_page: 24 }).then(r => renderScenes(r && r.data))
     .catch(e => { msg.textContent = "Fehler: " + e; });
 }
 function runTab(tab) {
   load();
-  if (tab === "new") return tpdb("scenes", { per_page: 24 }).then(r => renderScenes(r && r.data)).catch(e => msg.textContent = "Fehler: " + e);
+  lastTab = tab; lastTerm = "";
+  if (tab === "new") return tpdb(kind, { per_page: 24 }).then(r => renderScenes(r && r.data)).catch(e => msg.textContent = "Fehler: " + e);
   const map = { sites: "sites", performers: "performers", categories: "categories" };
   tpdb(map[tab], { per_page: 60 }).then(r => renderChips(r && r.data, tab)).catch(e => {
     if (tab === "categories") return tpdb("tags", { per_page: 60 }).then(r => renderChips(r && r.data, tab)).catch(e2 => msg.textContent = "Fehler: " + e2);
@@ -3084,11 +3092,16 @@ function runTab(tab) {
 document.getElementById("sf").addEventListener("submit", e => {
   e.preventDefault();
   const t = document.getElementById("q").value.trim();
-  document.querySelectorAll("#tabs button").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll("#tabs button[data-tab]").forEach(b => b.classList.remove("active"));
   if (t) runSearch(t);
 });
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("#tabs button").forEach(x => x.classList.remove("active"));
+document.querySelectorAll(".seg button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".seg button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active"); kind = b.dataset.kind;
+  if (lastTerm) runSearch(lastTerm); else runTab(lastTab || "new");
+});
+document.querySelectorAll("#tabs button[data-tab]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button[data-tab]").forEach(x => x.classList.remove("active"));
   b.classList.add("active");
   runTab(b.dataset.tab);
 });
