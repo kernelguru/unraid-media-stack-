@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.16.1"
+SCRIPT_VERSION="4.16.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -1907,6 +1907,36 @@ PYAGENT
   "effect": "AIOStreams-Konfiguration"
  },
  {
+  "key": "WHISPARR_DISCOVER",
+  "group": "Add-ons",
+  "label": "Whisparr entdecken",
+  "type": "bool",
+  "help": "Dashboard-Bereich mit TPDB-Suche, Neu, Studios, Darstellern, Kategorien und Knopf „Zu Whisparr“. Nur mit Whisparr, eigener Login.",
+  "effect": "Dashboard wird neu geschrieben"
+ },
+ {
+  "key": "TPDB_TOKEN",
+  "group": "Add-ons",
+  "label": "… ThePornDB API-Token",
+  "type": "secret",
+  "help": "theporndb.net → Profil → API-Tokens (derselbe wie in Whisparr)",
+  "effect": "Dashboard wird neu geschrieben"
+ },
+ {
+  "key": "DISCOVER_USER",
+  "group": "Add-ons",
+  "label": "… Login Benutzer",
+  "type": "text",
+  "effect": "Dashboard wird neu geschrieben"
+ },
+ {
+  "key": "DISCOVER_PASS",
+  "group": "Add-ons",
+  "label": "… Login Passwort",
+  "type": "secret",
+  "effect": "Dashboard wird neu geschrieben"
+ },
+ {
   "key": "THEME_MUSIC",
   "group": "Add-ons",
   "label": "Theme-Musik",
@@ -2626,8 +2656,9 @@ proxy_hosts() {  # "dienst|ziel|hostname" – nur eingeschaltete; Ziel über das
     [[ $NZBHYDRA_ENABLED == true ]] && echo "nzbhydra|http://$gw:$P_NZBHYDRA"
     [[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "newznab|http://$gw:$P_NEWZNAB_PROXY"
     [[ $AIOSTREAMS_ENABLED == true ]] && echo "aiostreams|http://$gw:$P_AIOSTREAMS"
+    true
   } | while IFS='|' read -r d t; do
-    h=$(proxy_fqdn "$d"); [[ -n $h ]] && echo "$d|$t|$h"
+    h=$(proxy_fqdn "$d"); if [[ -n $h ]]; then echo "$d|$t|$h"; fi
   done
   return 0
 }
