@@ -264,6 +264,24 @@ So funktioniert die Einstellungsseite:
 - **Whisparr-Metadatenquelle:** In Whisparr unter Settings → General die Metadatenquelle für Filme auf **ThePornDB** stellen. Sonst sucht Whisparr bei TMDb und findet die meisten Titel nicht. „Zu Whisparr“ übergibt die TPDB-ID.
 - Funktionen: Filme/Szenen, Sortierung „Neu erschienen“/„Neu bei TPDB“, Laufzeitfilter, echte Filter nach Studio, Darsteller und Kategorie, Nachladen beim Scrollen, Detailansicht, Lieblingsstudios (★) mit eigener Ansicht, Markierung „in Whisparr“. TPDB liefert keine Bewertungen, daher gibt es keine Sortierung nach Qualität.
 
+## Whisparr-Suche (Such-Wrapper)
+
+`WHISPARR_SEARCH=true` (nur mit Whisparr) setzt einen kleinen Wrapper zwischen Whisparr und Prowlarr:
+
+```
+Whisparr ──► whisparr-search (:5078) ──► Prowlarr ──► Indexer
+```
+
+- **Spricht nur mit Prowlarr.** Die Indexer sehen weiter nur Prowlarr mit dessen User-Agent und Limits. NZB-Downloads, Caps und RSS gehen unverändert durch, Redirects gibt der Wrapper an Whisparr zurück, statt ihnen selbst zu folgen.
+- **Weiß, was gesucht wird:** Er ordnet den Suchtext dem Film bzw. der Szene in Whisparr zu (Titel, Jahr, Studio, Datum, alternative Titel).
+- **Prüft die Treffer:** Titel-Wörter, Nummer (04 = 4), Jahr (±1), bei Szenen Studio und Datum. „Titel 2“ zählt nicht als „Titel“.
+- **Bessere Suchbegriffe, wenn nichts Passendes kommt:** ohne Jahr, ohne Satzzeichen, ohne führende Null, alternativer Titel, ohne Untertitel, Studio + Titel. Bei Szenen Studio ohne Leerzeichen + Datum `JJ.MM.TT` (`TabooHeat 26.12.28`). Höchstens 2 Zusatzsuchen je Anfrage.
+- **Benennt sicher passende Releases um**, damit Whisparr sie zuordnet: `Load.Sharing.4.XXX.1080p` → `Load Sharing 04 (2026) XXX 1080p`. Die Datei selbst bleibt unverändert.
+- **Lernt:** Was je Film gewirkt hat, kommt beim nächsten Mal zuerst. Erfolglose Suchbegriffe werden 6 Stunden nicht wiederholt.
+- **Status:** `http://<server-ip>:5078` (Login wie die Apps): gerettete Suchen, Lernstand und die Liste der Titel ohne passenden Treffer.
+
+Das Script stellt dafür in Prowlarr bei der App „Whisparr“ die Prowlarr-Adresse auf den Wrapper und stößt einen Indexer-Sync an. Beim Ausschalten stellt es die Adresse zurück.
+
 ## InfiniDysk 2.x (Upgrade)
 
 Standard ist weiterhin InfiniDysk 1.x. Den Umstieg auf 2.x (Neuentwicklung in Rust, Image `infinidysk-next`, ein Port, eingebauter FUSE-Mount) startest du im Dashboard unter *System → InfiniDysk 2.x* oder mit `bash mediastack.sh infinidysk-upgrade`.

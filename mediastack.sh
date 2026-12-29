@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.17.2"
+SCRIPT_VERSION="4.18.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -203,6 +203,7 @@ WHISPARR_DISCOVER=false              # Dashboard-Bereich „Whisparr entdecken�
 TPDB_TOKEN=""                        # ThePornDB-API-Token für „Whisparr entdecken“
 DISCOVER_USER=""                     # eigener Login für „Whisparr entdecken“
 DISCOVER_PASS=""
+WHISPARR_SEARCH=false                # Such-Wrapper zwischen Whisparr und Prowlarr (bessere Suchbegriffe, Zuordnung)
 PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC), nur LAN
 PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
 PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
@@ -219,6 +220,7 @@ PROXY_DNS_RECORDS=true               # A-Records der Hostnamen bei deSEC anlegen
 P_NZBHYDRA=5076
 P_NEWZNAB_PROXY=5077
 P_AIOSTREAMS=3100
+P_WHISPARR_SEARCH=5078
 
 # Benachrichtigungen per Gotify (leer = aus). Token: Gotify -> Apps -> Create Application
 GOTIFY_URL=""
@@ -299,7 +301,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -351,7 +353,7 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
+CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy whisparr-search seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -699,6 +701,7 @@ dash_checks() {
   [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$P_WHISPARR|/ping"
   [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
   [[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "Newznab-Proxy|$P_NEWZNAB_PROXY|/ping"
+  [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]] && echo "Whisparr-Suche|$P_WHISPARR_SEARCH|/ping"
   [[ $AIOSTREAMS_ENABLED == true ]] && echo "AIOStreams|$P_AIOSTREAMS|/api/v1/status"
   [[ $RCLONE_RC == true ]] && ! nd_fuse && echo "rclone RC|$P_RCLONE_RC|/|$SERVER_IP"
   return 0
@@ -2214,6 +2217,14 @@ PYAGENT
   "effect": "Dashboard wird neu geschrieben"
  },
  {
+  "key": "WHISPARR_SEARCH",
+  "group": "Add-ons",
+  "label": "Whisparr-Suche (Such-Wrapper)",
+  "type": "bool",
+  "help": "Sitzt zwischen Whisparr und Prowlarr: bessere Suchbegriffe (ohne Jahr, ohne führende Null, Studio + Datum), ordnet passende Releases dem Film zu. Spricht nur mit Prowlarr, nicht mit den Indexern.",
+  "effect": "Container + Prowlarr-Eintrag für Whisparr"
+ },
+ {
   "key": "THEME_MUSIC",
   "group": "Add-ons",
   "label": "Theme-Musik",
@@ -3525,6 +3536,11 @@ DISCHTML
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   else
     rm -rf "$DASH_DIR/discover"
+  fi
+  if [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]]; then
+    jq --arg u "http://$SERVER_IP:$P_WHISPARR_SEARCH/" --arg i "$ICON/whisparr.png" \
+       '.apps += [{name:"Whisparr-Suche", desc:"Such-Wrapper: gerettete Suchen, Lernstand, Fehlende (Login wie Apps)", url:$u, ping:($u + "ping"), icon:$i}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
   # Mit dem eingebauten Mount von InfiniDysk 2.x läuft kein rclone -> kein Eintrag
   if [[ $RCLONE_RC == true ]] && ! nd_fuse; then
@@ -5707,7 +5723,7 @@ if (( PULL )); then
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
       IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
-      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true || $NEWZNAB_PROXY_ENABLED == true ]] || continue ;;
+      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true || $NEWZNAB_PROXY_ENABLED == true || $WHISPARR_SEARCH == true ]] || continue ;;
       IMG_NZBHYDRA) [[ $NZBHYDRA_ENABLED == true ]] || continue ;;
       IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
       IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
@@ -6145,14 +6161,16 @@ log "Konfiguriere Prowlarr"
 PB="$PR/api/v1"
 set_auth "$KEY_PROWLARR" "$PB" prowlarr || warn "  Login konnte nicht gesetzt werden"
 PR_APPS=(Radarr Sonarr); [[ $WHISPARR_ENABLED == true ]] && PR_APPS+=(Whisparr)
+WS_URL="http://$SERVER_IP:$P_WHISPARR_SEARCH"
 for app in "${PR_APPS[@]}"; do
+  pu=$PR
   case $app in
     Radarr)   u=$RA; k=$KEY_RADARR ;;
     Sonarr)   u=$SO; k=$KEY_SONARR ;;
-    Whisparr) u=$WH; k=$KEY_WHISPARR ;;
+    Whisparr) u=$WH; k=$KEY_WHISPARR; running whisparr-search && pu=$WS_URL ;;
   esac
   arr_add "$KEY_PROWLARR" "$PB" applications "$app" "$app" \
-    "$(jq -nc --arg pu "$PR" --arg bu "$u" --arg k "$k" '{prowlarrUrl:$pu,baseUrl:$bu,apiKey:$k}')" \
+    "$(jq -nc --arg pu "$pu" --arg bu "$u" --arg k "$k" '{prowlarrUrl:$pu,baseUrl:$bu,apiKey:$k}')" \
     '{"syncLevel":"fullSync"}' || true
 done
 # Whisparr abgeschaltet: App-Eintrag in Prowlarr entfernen
@@ -7296,6 +7314,54 @@ elif exists newznab-proxy; then
   remove_ct newznab-proxy
 fi
 
+# ------------------------------ 9b3. Whisparr-Suche --------------------------
+# Wrapper zwischen Whisparr und Prowlarr. Prowlarr trägt ihn in Whisparrs Indexern ein (prowlarrUrl der App).
+ws_prowlarr_url() {  # ziel-url – Whisparr-App in Prowlarr umstellen und Indexer neu synchronisieren
+  local apps id cur body
+  apps=$(arr "$KEY_PROWLARR" GET "$PR/api/v1/applications") || return 1
+  id=$(jq -r --arg u "$WH" '[.[] | select(any(.fields[]?; .name=="baseUrl" and .value==$u))][0].id // empty' <<<"$apps")
+  [[ -n $id ]] || return 0
+  cur=$(jq -r --argjson i "$id" '.[] | select(.id==$i) | .fields[] | select(.name=="prowlarrUrl") | .value' <<<"$apps")
+  [[ $cur == "$1" ]] && return 0
+  body=$(jq -c --argjson i "$id" --arg u "$1" '.[] | select(.id==$i) | .fields |= map(if .name=="prowlarrUrl" then .value=$u else . end)' <<<"$apps")
+  arr "$KEY_PROWLARR" PUT "$PR/api/v1/applications/$id?forceSave=true" "$body" >/dev/null || return 1
+  arr "$KEY_PROWLARR" POST "$PR/api/v1/command" '{"name":"ApplicationIndexerSync"}' >/dev/null || true
+  log "  Prowlarr: Whisparr sucht jetzt über $1"
+}
+WS_APP="$STATE_DIR/whisparr-search"
+if [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]]; then
+  log "Whisparr-Suche"
+  mkdir -p "$APPDATA/whisparr-search" "$WS_APP"
+  chown "$PUID:$PGID" "$APPDATA/whisparr-search" "$WS_APP"; chmod 700 "$WS_APP"
+  if [[ -f $SCRIPT_DIR/whisparr-search/search.py ]]; then cp -f "$SCRIPT_DIR/whisparr-search/search.py" "$WS_APP/search.py.new"
+  else gh_fetch whisparr-search/search.py "$WS_APP/search.py.new" || true; fi
+  if grep -q 'serve_forever' "$WS_APP/search.py.new" 2>/dev/null; then mv -f "$WS_APP/search.py.new" "$WS_APP/search.py"
+  else rm -f "$WS_APP/search.py.new"; warn "  search.py konnte nicht geladen werden"; fi
+  if [[ -f $WS_APP/search.py ]]; then
+    ( umask 077
+      printf '%s' "$ADMIN_PASS" > "$WS_APP/admin_pass"
+      printf '%s' "$KEY_WHISPARR" > "$WS_APP/whisparr_key" )
+    chown "$PUID:$PGID" "$WS_APP"/*
+    _wssig=$(cat "$WS_APP"/{search.py,admin_pass,whisparr_key} | md5sum | cut -c1-12)
+    run_ct whisparr-search $P_WHISPARR_SEARCH "$ICON/whisparr.png" -- \
+      --user "$PUID:$PGID" -e "APP_SIG=$_wssig" -e "TZ=$TZ" -e "ADMIN_USER=$ADMIN_USER" -e ADMIN_PASS_FILE=/app/admin_pass \
+      -e WHISPARR_KEY_FILE=/app/whisparr_key -e "PROWLARR_URL=$PR" -e "WHISPARR_URL=$WH" -e DATA_DIR=/data \
+      -p "$P_WHISPARR_SEARCH:8080" -v "$WS_APP:/app:ro" -v "$APPDATA/whisparr-search:/data" \
+      "$IMG_AGENT" python3 -u /app/search.py
+    if wait_http "http://127.0.0.1:$P_WHISPARR_SEARCH/ping"; then
+      ws_prowlarr_url "$WS_URL" || warn "  Prowlarr-Eintrag für Whisparr nicht umgestellt"
+      log "  Status: http://$SERVER_IP:$P_WHISPARR_SEARCH (Login $ADMIN_USER)"
+    else
+      warn "  Whisparr-Suche antwortet nicht – docker logs whisparr-search"
+      ws_prowlarr_url "$PR" || true          # lieber direkt suchen als gar nicht
+    fi
+  fi
+elif exists whisparr-search; then
+  # erst Whisparr wieder direkt an Prowlarr hängen, dann den Wrapper entfernen
+  [[ $WHISPARR_ENABLED == true ]] && { ws_prowlarr_url "$PR" || warn "  Prowlarr-Eintrag für Whisparr nicht zurückgestellt"; }
+  remove_ct whisparr-search
+fi
+
 # ------------------------------ 9c. NZBHydra2 --------------------------------
 if [[ $NZBHYDRA_ENABLED == true ]]; then
   log "NZBHydra2"
@@ -7492,6 +7558,7 @@ $(proxy_active && echo "  HTTPS       $(proxy_url dashboard)  (Proxy ${PROXY_LAN
 $([[ $AIOSTREAMS_ENABLED == true ]] && echo "  AIOStreams  ${AIO_URL:-}/stremio/configure  (Install-Link im Dashboard)")
 $([[ $NZBHYDRA_ENABLED == true ]] && echo "  NZBHydra2   http://$SERVER_IP:$P_NZBHYDRA")
 $([[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "  NZB-Proxy   http://$SERVER_IP:$P_NEWZNAB_PROXY")
+$([[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]] && echo "  W-Suche     http://$SERVER_IP:$P_WHISPARR_SEARCH")
   Seerr       $SE        ← hier Filme/Serien anfragen
   $(printf '%-11s' "$MS_LABEL") http://$SERVER_IP:$P_JELLYFIN
   Radarr      $RA
