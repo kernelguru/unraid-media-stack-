@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.21.0"
+SCRIPT_VERSION="4.21.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -4147,7 +4147,7 @@ DISCHTML
     <div class="card ixbox" id="ixbox" hidden>
       <div class="ixhead"><span class="meta" id="ixsum"></span>
         <span class="seg" id="ixdays" style="margin-left:auto"><button data-d="1">24 h</button><button data-d="7" class="on">7 Tage</button><button data-d="30">30 Tage</button></span></div>
-      <div class="ixrow"><span class="lab">Anfragen</span><div class="ixbar" id="ixq"></div></div>
+      <div class="ixrow"><span class="lab">API-Aufrufe</span><div class="ixbar" id="ixq"></div></div>
       <div class="ixrow"><span class="lab">Grabs</span><div class="ixbar" id="ixg"></div></div>
       <div class="ixleg" id="ixleg"></div>
       <div style="overflow-x:auto"><table class="ixtab" id="ixtab"></table></div>
@@ -4953,19 +4953,21 @@ async function loadIx(days) {
   let r; try { r = await api('GET', '/indexerstats?days=' + IXDAYS); } catch { return; }
   if (r.status !== 200 || !r.indexers || !r.indexers.length) return;
   $('ixtitle').hidden = false; $('ixbox').hidden = false;
-  const list = r.indexers, col = ixColors(list);
-  const q = list.reduce((a, x) => a + x.queries, 0), g = list.reduce((a, x) => a + x.grabs, 0);
-  $('ixsum').textContent = `${fmtN(q)} Anfragen · ${fmtN(g)} Grabs · ${q ? (g / q * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 }) : 0} Grabs je 100 Anfragen` +
+  // Prowlarr zählt Suchen und RSS getrennt – der Indexer sieht beides als API-Aufruf
+  const list = r.indexers.map(x => ({ ...x, calls: (x.queries || 0) + (x.rss || 0) })), col = ixColors(list);
+  const q = list.reduce((a, x) => a + x.calls, 0), g = list.reduce((a, x) => a + x.grabs, 0);
+  $('ixsum').textContent = `${fmtN(q)} API-Aufrufe · ${fmtN(g)} Grabs · ${q ? (g / q * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 }) : 0} Grabs je 100 Aufrufe` +
                            (r.tiers_on ? ' · Stufen aktiv' : '');
-  ixBar($('ixq'), list, 'queries', col); ixBar($('ixg'), list, 'grabs', col);
+  ixBar($('ixq'), list, 'calls', col); ixBar($('ixg'), list, 'grabs', col);
   const byId = [...list].sort((a, b) => a.id - b.id), lg = $('ixleg'); lg.innerHTML = '';
   byId.slice(0, 8).forEach(x => { const s = document.createElement('span'); s.innerHTML = `<i style="background:${col[x.id]}"></i>`; s.append(x.name); lg.appendChild(s); });
   if (byId.length > 8) { const s = document.createElement('span'); s.innerHTML = '<i style="background:var(--other)"></i>'; s.append('Weitere'); lg.appendChild(s); }
   const t = $('ixtab');
-  t.innerHTML = '<tr><th>Indexer</th>' + (r.tiers_on ? '<th>Stufe</th>' : '') + '<th>Anfragen</th><th>davon RSS</th><th>Grabs</th><th>Grabs/100</th><th>Fehler</th><th>Ø Antwort</th></tr>';
-  [...list].sort((a, b) => b.queries - a.queries).forEach(x => {
-    const tr = document.createElement('tr'), rate = x.queries ? x.grabs / x.queries * 100 : 0;
-    const cells = [x.queries, x.rss, x.grabs, x.queries ? rate.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : '–', x.failed, x.avg_ms ? fmtN(x.avg_ms) + ' ms' : '–'];
+  t.innerHTML = '<tr><th>Indexer</th>' + (r.tiers_on ? '<th>Stufe</th>' : '') +
+    '<th>Aufrufe</th><th>Suchen</th><th>RSS</th><th>Grabs</th><th title="Grabs je 100 API-Aufrufe (Suchen + RSS)">Grabs/100</th><th>Fehler</th><th>Ø Antwort</th></tr>';
+  [...list].sort((a, b) => b.calls - a.calls).forEach(x => {
+    const tr = document.createElement('tr'), rate = x.calls ? x.grabs / x.calls * 100 : 0;
+    const cells = [x.calls, x.queries, x.rss, x.grabs, x.calls ? rate.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : '–', x.failed, x.avg_ms ? fmtN(x.avg_ms) + ' ms' : '–'];
     const td0 = document.createElement('td'); td0.innerHTML = `<i style="background:${col[x.id]}"></i>`; td0.append(x.name); tr.appendChild(td0);
     if (r.tiers_on) { const td = document.createElement('td'); td.textContent = x.tier; tr.appendChild(td); }
     cells.forEach(c => { const td = document.createElement('td'); td.textContent = typeof c === 'number' ? fmtN(c) : c; tr.appendChild(td); });
