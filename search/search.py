@@ -11,7 +11,7 @@
 #   Releases bekommen den Titel, den die App kennt (Titel aus der App und deutsch aus TMDB via Seerr).
 # - Whisparr: ordnet den Suchtext dem Film/der Szene zu, bewertet Treffer, bessere Suchbegriffe,
 #   benennt sicher passende Releases um ("Load.Sharing.4.XXX" -> "Load Sharing 04 (2026) XXX"), lernt.
-import base64, hmac, html, json, os, re, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import base64, hmac, html, json, os, re, signal, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape as xml_escape
 
@@ -1047,9 +1047,25 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(502, {"Content-Type": "text/plain"}, ("Prowlarr nicht erreichbar: %s" % e2).encode())
 
 
+def saver():
+    while True:                     # Zähler regelmäßig sichern – sie gehen sonst beim Neuanlegen verloren
+        time.sleep(60)
+        try:
+            save_state(force=True)
+        except Exception as e:
+            log("Zustand", e)
+
+
+def on_term(*_):
+    save_state(force=True)          # docker stop / Neuanlegen beim Update
+    os._exit(0)
+
+
 def main():
     os.makedirs(DATA, exist_ok=True)
     load_state()
+    signal.signal(signal.SIGTERM, on_term)
+    threading.Thread(target=saver, daemon=True).start()
     if ARR["whisparr"]["url"] and WHISPARR_KEY:
         threading.Thread(target=lambda: (time.sleep(2), library()), daemon=True).start()
     log("mediastack-search auf Port %d · Prowlarr %s · Stufen %s" % (PORT, PROWLARR, TIERS if TIERS_ON else "aus"))
