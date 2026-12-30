@@ -292,23 +292,51 @@ Im Dashboard unter **Einstellungen → SMB-Freigaben**: je Freigabe Name, Medien
 - Passwörter gehen nur über stdin an `rclone obscure` und stehen in `appdata/mediastack/smb/rclone.conf` (Rechte 600). In den Einstellungen sind sie maskiert, ein leeres Passwortfeld heißt „unverändert“.
 - Radarr und Sonarr sehen die Freigaben nicht. Sie sind reine Bibliotheken für die Mediaserver.
 
-## Whisparr-Suche (Such-Wrapper)
+## Such-Wrapper (Indexer-Stufen, deutsche Titel, Whisparr-Suche)
 
-`WHISPARR_SEARCH=true` (nur mit Whisparr) setzt einen kleinen Wrapper zwischen Whisparr und Prowlarr:
+`SEARCH_WRAPPER=true` setzt einen kleinen Wrapper zwischen die Apps und Prowlarr:
 
 ```
-Whisparr ──► whisparr-search (:5078) ──► Prowlarr ──► Indexer
+Radarr/Sonarr/Lidarr/Whisparr ──► mediastack-search (:5078) ──► Prowlarr ──► Indexer
 ```
 
-- **Spricht nur mit Prowlarr.** Die Indexer sehen weiter nur Prowlarr mit dessen User-Agent und Limits. NZB-Downloads, Caps und RSS gehen unverändert durch, Redirects gibt der Wrapper an Whisparr zurück, statt ihnen selbst zu folgen.
-- **Weiß, was gesucht wird:** Er ordnet den Suchtext dem Film bzw. der Szene in Whisparr zu (Titel, Jahr, Studio, Datum, alternative Titel).
-- **Prüft die Treffer:** Titel-Wörter, Nummer (04 = 4), Jahr (±1), bei Szenen Studio und Datum. „Titel 2“ zählt nicht als „Titel“.
-- **Bessere Suchbegriffe, wenn nichts Passendes kommt:** ohne Jahr, ohne Satzzeichen, ohne führende Null, alternativer Titel, ohne Untertitel, Studio + Titel. Bei Szenen Studio ohne Leerzeichen + Datum `JJ.MM.TT` (`TabooHeat 26.12.28`). Höchstens 2 Zusatzsuchen je Anfrage.
-- **Benennt sicher passende Releases um**, damit Whisparr sie zuordnet: `Load.Sharing.4.XXX.1080p` → `Load Sharing 04 (2026) XXX 1080p`. Die Datei selbst bleibt unverändert.
-- **Lernt:** Was je Film gewirkt hat, kommt beim nächsten Mal zuerst. Erfolglose Suchbegriffe werden 6 Stunden nicht wiederholt.
-- **Status:** `http://<server-ip>:5078` (Login wie die Apps): gerettete Suchen, Lernstand und die Liste der Titel ohne passenden Treffer.
+- **Spricht nur mit Prowlarr.** Die Indexer sehen weiter nur Prowlarr mit dessen User-Agent und Limits. Kein https→http, keine externe Titel-API. NZB-Downloads und Caps gehen unverändert durch, Redirects gibt der Wrapper an die App zurück.
+- Das Script trägt in Prowlarr bei jeder App eine eigene Wrapper-Adresse ein (`…:5078/radarr`, `/sonarr`, `/lidarr`, `/whisparr`) und stößt einen Indexer-Sync an. Beim Ausschalten stellt es alles zurück.
 
-Das Script stellt dafür in Prowlarr bei der App „Whisparr“ die Prowlarr-Adresse auf den Wrapper und stößt einen Indexer-Sync an. Beim Ausschalten stellt es die Adresse zurück.
+### Indexer-Stufen
+
+Im Dashboard unter **Einstellungen → Such-Wrapper → Indexer-Stufen**. Die Liste kommt live aus Prowlarr.
+
+- **Stufe 1** wird immer zuerst gefragt und bekommt **als einzige RSS**.
+- **Stufe 2** wird nur gefragt, wenn Stufe 1 nichts liefert. **Stufe 3** nur, wenn auch Stufe 2 nichts liefert. Die Anfragen an die anderen Stufen bekommen dann eine leere Antwort, bei deren Indexern kommt nichts an.
+- **Eskalation an alle Stufen:**
+  - Wird dieselbe Suche innerhalb von 30 Minuten wiederholt, etwa eine Interaktive Suche ein zweites Mal, geht sie an alle Stufen.
+  - Holt Radarr bzw. Sonarr 4 Minuten nach einer Suche nichts aus den Treffern von Stufe 1, gibt der Wrapper den Titel frei und stößt die Suche in der App neu an.
+- Ohne Indexer auf Stufe 1 sind die Stufen aus.
+
+So sehen die Indexer weniger Anfragen ohne Grab, die bei vielen Indexern wie Streaming aussehen.
+
+### Deutsche Titel und Umlaute
+
+- Heißt ein Release nach dem deutschen Titel (`Haus.des.Geldes.S01E01.German…`), bekommt es für Sonarr den Titel, den Sonarr kennt (`Money Heist S01E01 German…`). Bei Radarr genauso. Die Titel kommen aus der App selbst (alternative Titel) und deutsch aus TMDB über Seerr.
+- „Brücke“ und „Bruecke“ gelten als gleich.
+- Textsuchen ohne Treffer werden mit Umlaut-Varianten wiederholt (ä → ae / a, ß → ss), höchstens 2 Zusatzsuchen.
+
+### Whisparr-Suche
+
+- Ordnet den Suchtext dem Film bzw. der Szene in Whisparr zu (Titel, Jahr, Studio, Datum, alternative Titel) und prüft die Treffer: Nummer (04 = 4), Jahr (±1), Studio, Datum. „Titel 2“ zählt nicht als „Titel“.
+- Kommt nichts Passendes, probiert sie bessere Suchbegriffe: ohne Jahr, ohne Satzzeichen, ohne führende Null, Studio + Titel, bei Szenen `TabooHeat 26.12.28`.
+- Benennt sicher passende Releases um (`Load.Sharing.4.XXX.1080p` → `Load Sharing 04 (2026) XXX 1080p`) und lernt, was wirkt.
+
+**Status:** `http://<server-ip>:5078` (Login wie die Apps) zeigt die Stufen (gefragt, übersprungen, RSS übersprungen), die Zahlen je App, die Eskalationen und den Whisparr-Lernstand.
+
+## Indexer-Statistik
+
+Das Dashboard zeigt unter **Indexer** die Zahlen aus Prowlarr für 24 Stunden, 7 Tage oder 30 Tage:
+- die Anteile an Anfragen und Grabs als Balken
+- eine Tabelle mit Anfragen, RSS, Grabs, **Grabs je 100 Anfragen**, Fehlern und Antwortzeit, bei aktiven Stufen auch mit der Stufe
+
+Suchen, die über NZBHydra2 laufen, sieht Prowlarr nicht.
 
 ## InfiniDysk 2.x (Upgrade)
 

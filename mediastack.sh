@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.20.0"
+SCRIPT_VERSION="4.21.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -206,7 +206,9 @@ WHISPARR_DISCOVER=false              # Dashboard-Bereich „Whisparr entdecken�
 TPDB_TOKEN=""                        # ThePornDB-API-Token für „Whisparr entdecken“
 DISCOVER_USER=""                     # eigener Login für „Whisparr entdecken“
 DISCOVER_PASS=""
-WHISPARR_SEARCH=false                # Such-Wrapper zwischen Whisparr und Prowlarr (bessere Suchbegriffe, Zuordnung)
+WHISPARR_SEARCH=false                # alt (bis 4.20): Such-Wrapper nur für Whisparr – wird zu SEARCH_WRAPPER
+SEARCH_WRAPPER=""                    # Such-Wrapper zwischen allen Arrs und Prowlarr (Stufen, deutsche Titel, Whisparr-Suche)
+SEARCH_TIERS=""                      # Indexer-Stufen: Prowlarr-ID=Stufe;… (1 zuerst + RSS, 2/3 Ersatz) – im Dashboard pflegen
 PLEX_ENABLED=false                   # Plex zusätzlich zu Emby/Jellyfin (Filme, Serien, Musik – ohne Adult)
 PLEX_CLAIM=""                        # einmalig: Claim-Token von https://plex.tv/claim (4 Min. gültig)
 PLEX_WATCHLIST=false                 # Plex-Watchlist alle 2 Min. in Seerr anfragen (automatisch freigegeben)
@@ -312,7 +314,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH PLEX_ENABLED PLEX_CLAIM PLEX_WATCHLIST LIDARR_ENABLED SMB_SHARES THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH SEARCH_WRAPPER SEARCH_TIERS PLEX_ENABLED PLEX_CLAIM PLEX_WATCHLIST LIDARR_ENABLED SMB_SHARES THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -364,13 +366,16 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy whisparr-search seerr plex jellyfin emby recyclarr lidarr whisparr sonarr radarr prowlarr mediastack-smb rclone-nzbdav infinidysk)
+CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy mediastack-search seerr plex jellyfin emby recyclarr lidarr whisparr sonarr radarr prowlarr mediastack-smb rclone-nzbdav infinidysk)
 
 # ---- Externe SMB-Freigaben ------------------------------------------------------
 # SMB_SHARES: JSON-Liste [{name,type(movies|tv|music),host,share,path,user,pass}], im Dashboard als Base64
 # gespeichert (passt so sicher in settings.env). Eingehängt werden sie vom Container mediastack-smb unter
 # $SMB_HOST_DIR/<name>; die Apps sehen $SMB_CT/<name> (Elternordner mit rslave gebunden).
 SMB_CT=/mnt/smb
+# Such-Wrapper: aus der alten Whisparr-Suche übernehmen, solange nichts anderes eingestellt ist
+[[ $SEARCH_WRAPPER == true || $SEARCH_WRAPPER == false ]] || { [[ $WHISPARR_SEARCH == true ]] && SEARCH_WRAPPER=true || SEARCH_WRAPPER=false; }
+[[ $SEARCH_TIERS =~ ^([0-9]{1,5}=[1-3](\;[0-9]{1,5}=[1-3])*)?$ ]] || SEARCH_TIERS=""
 [[ -n $SMB_HOST_DIR ]] || { [[ $PLATFORM == unraid ]] && SMB_HOST_DIR=/mnt/remotes/mediastack-smb || SMB_HOST_DIR=/mnt/mediastack-smb; }
 smb_list() {  # gültige Freigaben als JSON (ungültige Einträge fallen still weg)
   local v=${SMB_SHARES:-}
@@ -746,7 +751,7 @@ dash_checks() {
   [[ $PLEX_ENABLED == true ]] && echo "Plex|$P_PLEX|/identity"
   [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
   [[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "Newznab-Proxy|$P_NEWZNAB_PROXY|/ping"
-  [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]] && echo "Whisparr-Suche|$P_WHISPARR_SEARCH|/ping"
+  [[ $SEARCH_WRAPPER == true ]] && echo "Such-Wrapper|$P_WHISPARR_SEARCH|/ping"
   [[ $AIOSTREAMS_ENABLED == true ]] && echo "AIOStreams|$P_AIOSTREAMS|/api/v1/status"
   [[ $RCLONE_RC == true ]] && ! nd_fuse && echo "rclone RC|$P_RCLONE_RC|/|$SERVER_IP"
   return 0
@@ -1189,6 +1194,40 @@ def local_version():
         return None
 
 
+# ---- Prowlarr: Indexer-Statistik und -Liste ------------------------------------
+ix_cache = {}
+
+
+def prowlarr_api(path):
+    req = urllib.request.Request((CONF.get("prowlarr_url") or "") + path,
+                                 headers={"X-Api-Key": CONF.get("prowlarr_key") or "", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode(errors="replace") or "null")
+
+
+def indexer_stats(days):
+    days = days if days in (1, 7, 30) else 7
+    hit = ix_cache.get(days)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    end = time.gmtime()
+    start = time.gmtime(time.time() - days * 86400)
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    d = prowlarr_api("/api/v1/indexerstats?startDate=%s&endDate=%s" % (time.strftime(fmt, start), time.strftime(fmt, end))) or {}
+    tiers = {}
+    for part in str(CONF.get("search_tiers") or "").split(";"):
+        if re.match(r"^\d+=[1-3]$", part):
+            i, t = part.split("="); tiers[int(i)] = int(t)
+    out = {"days": days, "tiers_on": any(t == 1 for t in tiers.values()), "indexers": [
+        {"id": x.get("indexerId"), "name": x.get("indexerName") or "?", "queries": x.get("numberOfQueries") or 0,
+         "grabs": x.get("numberOfGrabs") or 0, "rss": x.get("numberOfRssQueries") or 0,
+         "failed": (x.get("numberOfFailedQueries") or 0) + (x.get("numberOfFailedRssQueries") or 0),
+         "avg_ms": x.get("averageResponseTime") or 0, "tier": tiers.get(x.get("indexerId"), 2)}
+        for x in (d.get("indexers") or []) if isinstance(x, dict)]}
+    ix_cache[days] = (time.time(), out)
+    return out
+
+
 # ---- Plex-Watchlist -> Seerr ------------------------------------------------------
 # Alle 2 Minuten die Watchlist des Plex-Kontos lesen (Token des eigenen Plex-Servers) und neue
 # Titel in Seerr anfragen. Über den API-Key = als Admin, daher automatisch freigegeben.
@@ -1447,6 +1486,7 @@ HISTORY = "/state/settings-history"
 SECRET_TYPES = ("secret", "kv", "creds")
 CHECK = {
     "bool": r"^(true|false)$",
+    "tiers": r"^(\d{1,5}=[1-3](;\d{1,5}=[1-3])*)?$",
     "domain": r"^$|^(?=.{1,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$",
     "ip": r"^$|^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$",
     "text": r"^[A-Za-z0-9._-]{0,64}$",
@@ -1974,6 +2014,20 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path.split("?")[0]
+        if p in ("/api/indexerstats", "/api/prowlarr/indexers"):
+            if not CONF.get("prowlarr_key"):
+                return self.send(404, {"error": "Prowlarr nicht eingerichtet"})
+            try:
+                if p == "/api/indexerstats":
+                    q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                    dv = (q.get("days") or ["7"])[0]
+                    return self.send(200, indexer_stats(int(dv) if dv.isdigit() else 7))
+                ix = prowlarr_api("/api/v1/indexer") or []
+                return self.send(200, {"indexers": sorted([{"id": x.get("id"), "name": x.get("name") or "?", "enable": bool(x.get("enable")),
+                                                            "protocol": x.get("protocol") or ""} for x in ix if isinstance(x, dict)],
+                                                          key=lambda x: (x["name"] or "").lower())})
+            except Exception as e:
+                return self.send(502, {"error": "Prowlarr: %s" % str(e)[:150]})
         if p == "/api/info":
             lv, rv = local_version(), remote_version()
             system = {}
@@ -2198,10 +2252,12 @@ PYAGENT
         --arg ptok "$([[ $PLEX_ENABLED == true ]] && plex_token)" --arg su "http://$SERVER_IP:$P_SEERR" \
         --arg sk "$(jq -r '.main.apiKey // empty' "$APPDATA/seerr/settings.json" 2>/dev/null || true)" \
         --argjson wlon "$([[ $PLEX_WATCHLIST == true && $PLEX_ENABLED == true ]] && echo true || echo false)" \
+        --arg pru "http://$SERVER_IP:$P_PROWLARR" --arg prk "$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$APPDATA/prowlarr/config.xml" 2>/dev/null)" \
+        --arg stiers "${SEARCH_TIERS:-}" \
         --argjson ndv "$(nd_ver)" --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
             --arg ip "${PROXY_IP:-$SERVER_IP}" '{domain:$d, challenge:$c, provider:$pv, ip:$ip}' || echo null)" \
         --args '{proxy:$px, user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, discover_key:$dk, watchlist:$wlon, plex_token:$ptok, seerr_url:$su, seerr_key:$sk, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, discover_key:$dk, watchlist:$wlon, plex_token:$ptok, seerr_url:$su, seerr_key:$sk, prowlarr_url:$pru, prowlarr_key:$prk, search_tiers:$stiers, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # Einstellungsseite: Schema, DNS-Anbieter, gesperrte Schlüssel, aktuelle Werte
@@ -2526,12 +2582,20 @@ PYAGENT
   "effect": "Freigaben werden eingehängt, Bibliotheken angepasst"
  },
  {
-  "key": "WHISPARR_SEARCH",
-  "group": "Add-ons",
-  "label": "Whisparr-Suche (Such-Wrapper)",
+  "key": "SEARCH_WRAPPER",
+  "group": "Such-Wrapper",
+  "label": "Such-Wrapper",
   "type": "bool",
-  "help": "Sitzt zwischen Whisparr und Prowlarr: bessere Suchbegriffe (ohne Jahr, ohne führende Null, Studio + Datum), ordnet passende Releases dem Film zu. Spricht nur mit Prowlarr, nicht mit den Indexern.",
-  "effect": "Container + Prowlarr-Eintrag für Whisparr"
+  "help": "Sitzt zwischen Radarr/Sonarr/Lidarr/Whisparr und Prowlarr: Indexer-Stufen, deutsche Titel und Umlaute, Whisparr-Suche. Spricht nur mit Prowlarr, nie mit den Indexern.",
+  "effect": "Container + Prowlarr-Einträge der Apps"
+ },
+ {
+  "key": "SEARCH_TIERS",
+  "group": "Such-Wrapper",
+  "label": "Indexer-Stufen",
+  "type": "tiers",
+  "help": "Stufe 1 wird immer zuerst gefragt und bekommt als einzige RSS. Stufe 2/3 nur, wenn die Stufe davor nichts liefert. Ohne Indexer auf Stufe 1 sind die Stufen aus. Wiederholte Suchen und Suchen ohne Grab gehen an alle.",
+  "effect": "Such-Wrapper wird neu gestartet"
  },
  {
   "key": "THEME_MUSIC",
@@ -3393,7 +3457,7 @@ watchdog_apps() {
     case $name in
       Seerr) c=seerr ;; Radarr) c=radarr ;; Sonarr) c=sonarr ;; Prowlarr) c=prowlarr ;;
       InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; NZBHydra2) c=nzbhydra2 ;; Newznab-Proxy) c=newznab-proxy ;; AIOStreams) c=aiostreams ;;
-      Lidarr) c=lidarr ;; Plex) c=plex ;; Whisparr-Suche) c=whisparr-search ;;
+      Lidarr) c=lidarr ;; Plex) c=plex ;; Such-Wrapper) c=mediastack-search ;;
       "$MS_LABEL") c=$MS_CT ;; *) continue ;;
     esac
     HURL[$c]="http://${host:-127.0.0.1}:$port$path"
@@ -3868,9 +3932,9 @@ DISCHTML
        '.apps += [{name:"Plex", desc:"Mediaserver (zusätzlich)", url:$u, ping:$p, icon:$i}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
-  if [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]]; then
-    jq --arg u "http://$SERVER_IP:$P_WHISPARR_SEARCH/" --arg i "$ICON/whisparr.png" \
-       '.apps += [{name:"Whisparr-Suche", desc:"Such-Wrapper: gerettete Suchen, Lernstand, Fehlende (Login wie Apps)", url:$u, ping:($u + "ping"), icon:$i}]' \
+  if [[ $SEARCH_WRAPPER == true ]]; then
+    jq --arg u "http://$SERVER_IP:$P_WHISPARR_SEARCH/" --arg i "$ICON/prowlarr.png" \
+       '.apps += [{name:"Such-Wrapper", desc:"Indexer-Stufen, deutsche Titel, Whisparr-Suche (Login wie Apps)", url:$u, ping:($u + "ping"), icon:$i}]' \
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
   # Mit dem eingebauten Mount von InfiniDysk 2.x läuft kein rclone -> kein Eintrag
@@ -3944,6 +4008,25 @@ DISCHTML
            border-radius:12px; padding:12px 14px; margin-bottom:16px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:14px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  /* Indexer-Statistik: Kategoriefarben (geprüfte Reihenfolge, Farbe folgt dem Indexer, nicht dem Rang) */
+  .ixbox { --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; --s6:#008a17; --s7:#6a4ce2; --s8:#ec4647; --other:#9ca3af; }
+  @media (prefers-color-scheme: dark) {
+    .ixbox { --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; --s6:#0aac23; --s7:#9887ef; --s8:#eb6263; --other:#6b7280; } }
+  .ixbox .ixhead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .ixbox .ixhead .seg button { padding:4px 10px; font-size:13px; }
+  .ixbox .ixhead .seg button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .ixbar { display:flex; height:22px; gap:2px; border-radius:4px; overflow:hidden; }
+  .ixbar span { display:block; height:100%; min-width:3px; }
+  .ixrow { display:grid; grid-template-columns:110px 1fr; align-items:center; gap:10px; font-size:13px; }
+  .ixrow .lab { color:var(--muted); }
+  .ixleg { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); }
+  .ixleg i, .ixtab i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
+  .ixtab { width:100%; border-collapse:collapse; font-size:13px; }
+  .ixtab th { text-align:right; color:var(--muted); font-weight:500; padding:4px 6px; border-bottom:1px solid var(--line); }
+  .ixtab td { text-align:right; padding:5px 6px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  .ixtab th:first-child, .ixtab td:first-child { text-align:left; }
+  .ixtip { position:fixed; pointer-events:none; background:var(--card); color:var(--text); border:1px solid var(--line);
+           border-radius:6px; padding:5px 8px; font-size:12px; box-shadow:0 4px 14px rgba(0,0,0,.2); z-index:50; display:none; }
   .top { display:flex; align-items:center; gap:12px; }
   .top img { width:40px; height:40px; border-radius:8px; object-fit:contain; }
   .name { font-weight:600; font-size:16px; }
@@ -4060,6 +4143,16 @@ DISCHTML
       <button data-act="infinidysk-rollback" id="ndrb" hidden title="Zurück zu InfiniDysk 1.x">InfiniDysk 1.x</button>
       <button id="logout" hidden>Abmelden</button>
     </div>
+    <h2 class="sys" id="ixtitle" hidden>Indexer</h2>
+    <div class="card ixbox" id="ixbox" hidden>
+      <div class="ixhead"><span class="meta" id="ixsum"></span>
+        <span class="seg" id="ixdays" style="margin-left:auto"><button data-d="1">24 h</button><button data-d="7" class="on">7 Tage</button><button data-d="30">30 Tage</button></span></div>
+      <div class="ixrow"><span class="lab">Anfragen</span><div class="ixbar" id="ixq"></div></div>
+      <div class="ixrow"><span class="lab">Grabs</span><div class="ixbar" id="ixg"></div></div>
+      <div class="ixleg" id="ixleg"></div>
+      <div style="overflow-x:auto"><table class="ixtab" id="ixtab"></table></div>
+    </div>
+    <div class="ixtip" id="ixtip"></div>
     <h2 class="sys" id="systitle" hidden>System</h2>
     <div class="grid" id="sysgrid"><div class="card" id="ndcard" hidden></div><div class="card" id="wdcard" hidden></div></div>
   </section>
@@ -4549,6 +4642,11 @@ function fieldValue(fd) {
     return [...f.querySelectorAll('input[data-cred]')].filter(i => typedVal(i)).map(i => `${i.dataset.cred}=${typedVal(i)}`).join(';');
   }
   if (fd.type === 'zone') return f.elements.__zone.value.trim().toLowerCase();
+  if (fd.type === 'tiers') {
+    const rows = [...f.querySelectorAll('select[data-tier]')];
+    if (!rows.length) { const raw = f.elements.__tiersraw; return raw ? raw.value.trim() : (original(fd) || ''); }
+    return rows.map(s => `${s.dataset.tier}=${s.value}`).join(';');
+  }
   if (fd.type === 'shares') return [...f.querySelectorAll('tr[data-share]')].map(r => {
     const g = n => r.querySelector(`[data-f="${n}"]`);
     return { name: g('name').value.trim().toLowerCase(), type: g('type').value, host: g('host').value.trim(),
@@ -4572,6 +4670,10 @@ function changed(fd) {
   const nv = fieldValue(fd), ov = original(fd);
   if (fd.type === 'secret' || fd.type === 'kv' || fd.type === 'creds') return nv !== '';
   if (fd.type === 'subdomains') return nv !== subsString(ov || '');
+  if (fd.type === 'tiers') {
+    const norm = v => String(v || '').split(';').filter(x => /^\d+=[1-3]$/.test(x) && !x.endsWith('=2')).sort().join(';');
+    return norm(nv) !== norm(ov);       // Stufe 2 ist der Standard und zählt nicht als Änderung
+  }
   if (fd.type === 'shares') {
     const strip = a => JSON.stringify((a || []).map(x => [x.name, x.type, x.host, x.share, x.path || '', x.user || '']));
     return strip(nv) !== strip(ov) || nv.some(x => x.pass);
@@ -4692,6 +4794,31 @@ function shareRow(x, locked) {
   del.onclick = () => { tr.remove(); markChanges(); }; cell(del);
   return tr;
 }
+function renderTiers(fd, v, locked) {
+  const w = document.createElement('div');
+  const cur = {}; String(v || '').split(';').forEach(x => { const m = /^(\d+)=([1-3])$/.exec(x); if (m) cur[m[1]] = m[2]; });
+  w.textContent = 'Indexer werden aus Prowlarr geladen …';
+  api('GET', '/prowlarr/indexers').then(r => {
+    w.textContent = '';
+    if (r.status !== 200 || !r.indexers) {
+      w.textContent = 'Prowlarr nicht erreichbar – Stufen als Text (ID=Stufe;…): ';
+      const i = document.createElement('input'); i.type = 'text'; i.name = '__tiersraw'; i.value = v || ''; i.disabled = locked; i.oninput = markChanges; w.appendChild(i);
+      return;
+    }
+    const t = document.createElement('table'); t.className = 'subs';
+    const hr = document.createElement('tr'); ['Indexer', 'Stufe'].forEach(h => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); }); t.appendChild(hr);
+    r.indexers.forEach(x => {
+      const tr = document.createElement('tr'), a = document.createElement('td'), b = document.createElement('td');
+      a.textContent = x.name + (x.enable ? '' : ' (aus)'); a.title = 'Prowlarr-ID ' + x.id;
+      const sel = document.createElement('select'); sel.dataset.tier = x.id; sel.disabled = locked; sel.onchange = markChanges;
+      [['1', 'Stufe 1 – zuerst, bekommt RSS'], ['2', 'Stufe 2 – wenn Stufe 1 nichts liefert'], ['3', 'Stufe 3 – wenn auch Stufe 2 nichts liefert']]
+        .forEach(([k, l]) => { const o = document.createElement('option'); o.value = k; o.textContent = l; sel.appendChild(o); });
+      sel.value = cur[x.id] || '2'; b.appendChild(sel); tr.append(a, b); t.appendChild(tr);
+    });
+    w.appendChild(t); markChanges();
+  });
+  return w;
+}
 function renderShares(fd, v, locked) {
   const w = document.createElement('div'); w.style.overflowX = 'auto';
   const t = document.createElement('table'); t.className = 'subs'; t.id = 'sharetab';
@@ -4724,6 +4851,7 @@ function renderSettings() {
     else if (fd.type === 'zone') { inp = renderZone(fd, v, locked); }
     else if (fd.type === 'subdomains') { inp = renderSubs(fd, v, locked); }
     else if (fd.type === 'shares') { inp = renderShares(fd, v, locked); }
+    else if (fd.type === 'tiers') { inp = renderTiers(fd, v, locked); }
     else if (fd.type === 'multi') { inp = document.createElement('div'); inp.className = 'multi';
       const sel = (v || '').split('|');
       fd.options.forEach(o => { const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox';
@@ -4736,7 +4864,7 @@ function renderSettings() {
       inp.type = fd.type === 'secret' ? 'password' : (fd.type === 'int' || fd.type === 'port') ? 'number' : 'text';
       if (fd.type === 'secret') { inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; guardSecret(inp); }
       else { inp.value = v ?? ''; inp.autocapitalize = 'none'; inp.spellcheck = false; } }
-    if (!['multi', 'provider', 'creds', 'zone', 'subdomains', 'shares'].includes(fd.type)) { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
+    if (!['multi', 'provider', 'creds', 'zone', 'subdomains', 'shares', 'tiers'].includes(fd.type)) { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
     lab.appendChild(inp);
     const help = document.createElement('span'); help.className = 'help';
     help.textContent = [fd.help, fd.effect ? '→ ' + fd.effect : ''].filter(Boolean).join('  ');
@@ -4796,8 +4924,61 @@ $('shist').onclick = showHistory;
 $('smigrate').onclick = migrateConf;
 document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => run(b.dataset.act));
 $('logout').onclick = async () => { try { await api('POST', '/logout', {}); } catch {} setToken(null); };
+// ---- Indexer-Statistik (Prowlarr): Anteile als segmentierte Balken + Tabelle mit Grab-Quote ----
+let IXDAYS = 7;
+const fmtN = n => (n || 0).toLocaleString('de-DE');
+function ixColors(list) {        // Farbe hängt am Indexer (nach ID sortiert), nicht am Rang
+  const ids = list.map(x => x.id).sort((a, b) => a - b), m = {};
+  ids.forEach((id, i) => { m[id] = i < 8 ? `var(--s${i + 1})` : 'var(--other)'; });
+  return m;
+}
+function ixBar(el, list, field, col) {
+  el.innerHTML = '';
+  const total = list.reduce((a, x) => a + (x[field] || 0), 0);
+  if (!total) { el.style.background = 'var(--line)'; el.title = 'noch keine'; return; }
+  el.style.background = ''; el.title = '';
+  list.filter(x => x[field] > 0).sort((a, b) => b[field] - a[field]).forEach(x => {
+    const s = document.createElement('span'), pct = x[field] / total * 100;
+    s.style.flex = `${x[field]} 0 0`; s.style.background = col[x.id];
+    const tip = `${x.name}: ${fmtN(x[field])} (${pct.toLocaleString('de-DE', { maximumFractionDigits: 1 })} %)`;
+    s.setAttribute('aria-label', tip);
+    s.onmousemove = e => { const t = $('ixtip'); t.textContent = tip; t.style.display = 'block';
+      t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = (e.clientY + 14) + 'px'; };
+    s.onmouseleave = () => { $('ixtip').style.display = 'none'; };
+    el.appendChild(s);
+  });
+}
+async function loadIx(days) {
+  if (days) IXDAYS = days;
+  let r; try { r = await api('GET', '/indexerstats?days=' + IXDAYS); } catch { return; }
+  if (r.status !== 200 || !r.indexers || !r.indexers.length) return;
+  $('ixtitle').hidden = false; $('ixbox').hidden = false;
+  const list = r.indexers, col = ixColors(list);
+  const q = list.reduce((a, x) => a + x.queries, 0), g = list.reduce((a, x) => a + x.grabs, 0);
+  $('ixsum').textContent = `${fmtN(q)} Anfragen · ${fmtN(g)} Grabs · ${q ? (g / q * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 }) : 0} Grabs je 100 Anfragen` +
+                           (r.tiers_on ? ' · Stufen aktiv' : '');
+  ixBar($('ixq'), list, 'queries', col); ixBar($('ixg'), list, 'grabs', col);
+  const byId = [...list].sort((a, b) => a.id - b.id), lg = $('ixleg'); lg.innerHTML = '';
+  byId.slice(0, 8).forEach(x => { const s = document.createElement('span'); s.innerHTML = `<i style="background:${col[x.id]}"></i>`; s.append(x.name); lg.appendChild(s); });
+  if (byId.length > 8) { const s = document.createElement('span'); s.innerHTML = '<i style="background:var(--other)"></i>'; s.append('Weitere'); lg.appendChild(s); }
+  const t = $('ixtab');
+  t.innerHTML = '<tr><th>Indexer</th>' + (r.tiers_on ? '<th>Stufe</th>' : '') + '<th>Anfragen</th><th>davon RSS</th><th>Grabs</th><th>Grabs/100</th><th>Fehler</th><th>Ø Antwort</th></tr>';
+  [...list].sort((a, b) => b.queries - a.queries).forEach(x => {
+    const tr = document.createElement('tr'), rate = x.queries ? x.grabs / x.queries * 100 : 0;
+    const cells = [x.queries, x.rss, x.grabs, x.queries ? rate.toLocaleString('de-DE', { maximumFractionDigits: 1 }) : '–', x.failed, x.avg_ms ? fmtN(x.avg_ms) + ' ms' : '–'];
+    const td0 = document.createElement('td'); td0.innerHTML = `<i style="background:${col[x.id]}"></i>`; td0.append(x.name); tr.appendChild(td0);
+    if (r.tiers_on) { const td = document.createElement('td'); td.textContent = x.tier; tr.appendChild(td); }
+    cells.forEach(c => { const td = document.createElement('td'); td.textContent = typeof c === 'number' ? fmtN(c) : c; tr.appendChild(td); });
+    t.appendChild(tr);
+  });
+}
+document.querySelectorAll('#ixdays button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#ixdays button').forEach(x => x.classList.toggle('on', x === b)); loadIx(+b.dataset.d); });
+
 info();
+loadIx();
 setInterval(() => { if (!polling) info(); }, 60000);
+setInterval(() => loadIx(), 300000);
 </script>
 </body>
 </html>
@@ -6107,7 +6288,7 @@ if (( PULL )); then
       IMG_LIDARR)    [[ $LIDARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
       IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
-      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true || $NEWZNAB_PROXY_ENABLED == true || $WHISPARR_SEARCH == true ]] || continue ;;
+      IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true || $NEWZNAB_PROXY_ENABLED == true || $SEARCH_WRAPPER == true ]] || continue ;;
       IMG_NZBHYDRA) [[ $NZBHYDRA_ENABLED == true ]] || continue ;;
       IMG_AIOSTREAMS) [[ $AIOSTREAMS_ENABLED == true ]] || continue ;;
       IMG_TRAEFIK) [[ $PROXY_ENABLED == true ]] || continue ;;
@@ -6677,9 +6858,10 @@ for app in "${PR_APPS[@]}"; do
   case $app in
     Radarr)   u=$RA; k=$KEY_RADARR ;;
     Sonarr)   u=$SO; k=$KEY_SONARR ;;
-    Whisparr) u=$WH; k=$KEY_WHISPARR; running whisparr-search && pu=$WS_URL ;;
+    Whisparr) u=$WH; k=$KEY_WHISPARR ;;
     Lidarr)   u=$LI; k=$KEY_LIDARR ;;
   esac
+  [[ $SEARCH_WRAPPER == true ]] && running mediastack-search && pu="$WS_URL/${app,,}"
   arr_add "$KEY_PROWLARR" "$PB" applications "$app" "$app" \
     "$(jq -nc --arg pu "$pu" --arg bu "$u" --arg k "$k" '{prowlarrUrl:$pu,baseUrl:$bu,apiKey:$k}')" \
     '{"syncLevel":"fullSync"}' || true
@@ -7948,53 +8130,88 @@ elif exists newznab-proxy; then
   remove_ct newznab-proxy
 fi
 
-# ------------------------------ 9b3. Whisparr-Suche --------------------------
-# Wrapper zwischen Whisparr und Prowlarr. Prowlarr trägt ihn in Whisparrs Indexern ein (prowlarrUrl der App).
-ws_prowlarr_url() {  # ziel-url – Whisparr-App in Prowlarr umstellen und Indexer neu synchronisieren
+# ------------------------------ 9b3. Such-Wrapper ---------------------------
+# Wrapper zwischen den Arrs und Prowlarr. Jede App bekommt in Prowlarr eine eigene Wrapper-Adresse
+# (…/radarr, …/sonarr, …): Prowlarr trägt sie bei der Synchronisierung in die Indexer der App ein.
+ws_prowlarr_url() {  # baseUrl-der-app ziel-url [force] – App in Prowlarr umstellen, Indexer neu synchronisieren
   local apps id cur body
   apps=$(arr "$KEY_PROWLARR" GET "$PR/api/v1/applications") || return 1
-  id=$(jq -r --arg u "$WH" '[.[] | select(any(.fields[]?; .name=="baseUrl" and .value==$u))][0].id // empty' <<<"$apps")
+  id=$(jq -r --arg u "$1" '[.[] | select(any(.fields[]?; .name=="baseUrl" and .value==$u))][0].id // empty' <<<"$apps")
   [[ -n $id ]] || return 0
   cur=$(jq -r --argjson i "$id" '.[] | select(.id==$i) | .fields[] | select(.name=="prowlarrUrl") | .value' <<<"$apps")
-  [[ $cur == "$1" ]] && return 0
-  body=$(jq -c --argjson i "$id" --arg u "$1" '.[] | select(.id==$i) | .fields |= map(if .name=="prowlarrUrl" then .value=$u else . end)' <<<"$apps")
-  arr "$KEY_PROWLARR" PUT "$PR/api/v1/applications/$id?forceSave=true" "$body" >/dev/null || return 1
-  arr "$KEY_PROWLARR" POST "$PR/api/v1/command" '{"name":"ApplicationIndexerSync"}' >/dev/null || true
-  log "  Prowlarr: Whisparr sucht jetzt über $1"
+  if [[ $cur != "$2" ]]; then
+    body=$(jq -c --argjson i "$id" --arg u "$2" '.[] | select(.id==$i) | .fields |= map(if .name=="prowlarrUrl" then .value=$u else . end)' <<<"$apps")
+    arr "$KEY_PROWLARR" PUT "$PR/api/v1/applications/$id?forceSave=true" "$body" >/dev/null || return 1
+  elif [[ ${3:-} != force ]]; then
+    return 0
+  fi
+  WS_SYNC=1
+  log "  Prowlarr: $(jq -r --argjson i "$id" '.[] | select(.id==$i) | .name' <<<"$apps") sucht über $2"
 }
-WS_APP="$STATE_DIR/whisparr-search"
-if [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]]; then
-  log "Whisparr-Suche"
-  mkdir -p "$APPDATA/whisparr-search" "$WS_APP"
-  chown "$PUID:$PGID" "$APPDATA/whisparr-search" "$WS_APP"; chmod 700 "$WS_APP"
-  if [[ -f $SCRIPT_DIR/whisparr-search/search.py ]]; then cp -f "$SCRIPT_DIR/whisparr-search/search.py" "$WS_APP/search.py.new"
-  else gh_fetch whisparr-search/search.py "$WS_APP/search.py.new" || true; fi
+ws_apps() {  # "Name|baseUrl" der eingeschalteten Apps
+  echo "Radarr|$RA"; echo "Sonarr|$SO"
+  [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$WH"
+  [[ $LIDARR_ENABLED == true ]] && echo "Lidarr|$LI"
+  return 0
+}
+WS_APP="$STATE_DIR/search"; WS_SYNC=0
+# Umzug von der alten Whisparr-Suche (bis 4.20): Lernstand übernehmen, alten Container entfernen
+if exists whisparr-search && managed_ct whisparr-search; then
+  remove_ct whisparr-search && log "whisparr-search ersetzt durch den Such-Wrapper"
+fi
+if [[ -d $APPDATA/whisparr-search && ! -d $APPDATA/mediastack-search ]]; then
+  mv "$APPDATA/whisparr-search" "$APPDATA/mediastack-search"
+fi
+if [[ $SEARCH_WRAPPER == true ]]; then
+  log "Such-Wrapper"
+  mkdir -p "$APPDATA/mediastack-search" "$WS_APP"
+  chown "$PUID:$PGID" "$APPDATA/mediastack-search" "$WS_APP"; chmod 700 "$WS_APP"
+  if [[ -f $SCRIPT_DIR/search/search.py ]]; then cp -f "$SCRIPT_DIR/search/search.py" "$WS_APP/search.py.new"
+  else gh_fetch search/search.py "$WS_APP/search.py.new" || true; fi
   if grep -q 'serve_forever' "$WS_APP/search.py.new" 2>/dev/null; then mv -f "$WS_APP/search.py.new" "$WS_APP/search.py"
   else rm -f "$WS_APP/search.py.new"; warn "  search.py konnte nicht geladen werden"; fi
   if [[ -f $WS_APP/search.py ]]; then
+    _seerr_key=$(jq -r '.main.apiKey // empty' "$APPDATA/seerr/settings.json" 2>/dev/null || true)
     ( umask 077
       printf '%s' "$ADMIN_PASS" > "$WS_APP/admin_pass"
-      printf '%s' "$KEY_WHISPARR" > "$WS_APP/whisparr_key" )
+      printf '%s' "$KEY_RADARR" > "$WS_APP/radarr_key"
+      printf '%s' "$KEY_SONARR" > "$WS_APP/sonarr_key"
+      printf '%s' "${KEY_WHISPARR:-}" > "$WS_APP/whisparr_key"
+      printf '%s' "${KEY_LIDARR:-}" > "$WS_APP/lidarr_key"
+      printf '%s' "$_seerr_key" > "$WS_APP/seerr_key" )
     chown "$PUID:$PGID" "$WS_APP"/*
-    _wssig=$(cat "$WS_APP"/{search.py,admin_pass,whisparr_key} | md5sum | cut -c1-12)
-    run_ct whisparr-search $P_WHISPARR_SEARCH "$ICON/whisparr.png" -- \
+    _wssig=$(cat "$WS_APP"/{search.py,admin_pass,radarr_key,sonarr_key,whisparr_key,lidarr_key,seerr_key} | md5sum | cut -c1-12)
+    _wsenv=(-e "PROWLARR_URL=$PR" -e "RADARR_URL=$RA" -e "SONARR_URL=$SO" -e "SEERR_URL=http://$SERVER_IP:$P_SEERR"
+            -e RADARR_KEY_FILE=/app/radarr_key -e SONARR_KEY_FILE=/app/sonarr_key -e SEERR_KEY_FILE=/app/seerr_key
+            -e "SEARCH_TIERS=$SEARCH_TIERS")
+    [[ $WHISPARR_ENABLED == true ]] && _wsenv+=(-e "WHISPARR_URL=$WH" -e WHISPARR_KEY_FILE=/app/whisparr_key) || _wsenv+=(-e "WHISPARR_URL=")
+    [[ $LIDARR_ENABLED == true ]] && _wsenv+=(-e "LIDARR_URL=$LI" -e LIDARR_KEY_FILE=/app/lidarr_key)
+    run_ct mediastack-search $P_WHISPARR_SEARCH "$ICON/prowlarr.png" -- \
       --user "$PUID:$PGID" -e "APP_SIG=$_wssig" -e "TZ=$TZ" -e "ADMIN_USER=$ADMIN_USER" -e ADMIN_PASS_FILE=/app/admin_pass \
-      -e WHISPARR_KEY_FILE=/app/whisparr_key -e "PROWLARR_URL=$PR" -e "WHISPARR_URL=$WH" -e DATA_DIR=/data \
-      -p "$P_WHISPARR_SEARCH:8080" -v "$WS_APP:/app:ro" -v "$APPDATA/whisparr-search:/data" \
+      "${_wsenv[@]}" -e DATA_DIR=/data \
+      -p "$P_WHISPARR_SEARCH:8080" -v "$WS_APP:/app:ro" -v "$APPDATA/mediastack-search:/data" \
       "$IMG_AGENT" python3 -u /app/search.py
     if wait_http "http://127.0.0.1:$P_WHISPARR_SEARCH/ping"; then
-      ws_prowlarr_url "$WS_URL" || warn "  Prowlarr-Eintrag für Whisparr nicht umgestellt"
+      while IFS='|' read -r _n _u; do
+        ws_prowlarr_url "$_u" "$WS_URL/${_n,,}" || warn "  Prowlarr-Eintrag für $_n nicht umgestellt"
+      done < <(ws_apps)
+      _tiers=$(tr ';' '\n' <<<"$SEARCH_TIERS" | grep -c '=1$' || true)
+      log "  Stufen: $([[ $_tiers -gt 0 ]] && echo "$_tiers Indexer auf Stufe 1, RSS nur dort" || echo "aus (kein Indexer auf Stufe 1)")"
       log "  Status: http://$SERVER_IP:$P_WHISPARR_SEARCH (Login $ADMIN_USER)"
     else
-      warn "  Whisparr-Suche antwortet nicht – docker logs whisparr-search"
-      ws_prowlarr_url "$PR" || true          # lieber direkt suchen als gar nicht
+      warn "  Such-Wrapper antwortet nicht – docker logs mediastack-search"
+      while IFS='|' read -r _n _u; do ws_prowlarr_url "$_u" "$PR" force || true; done < <(ws_apps)   # lieber direkt suchen
     fi
   fi
-elif exists whisparr-search; then
-  # erst Whisparr wieder direkt an Prowlarr hängen, dann den Wrapper entfernen
-  [[ $WHISPARR_ENABLED == true ]] && { ws_prowlarr_url "$PR" || warn "  Prowlarr-Eintrag für Whisparr nicht zurückgestellt"; }
-  remove_ct whisparr-search
+elif exists mediastack-search; then
+  # erst die Apps wieder direkt an Prowlarr hängen (immer neu synchronisieren), dann den Wrapper entfernen
+  while IFS='|' read -r _n _u; do ws_prowlarr_url "$_u" "$PR" force || warn "  Prowlarr-Eintrag für $_n nicht zurückgestellt"; done < <(ws_apps)
 fi
+if ((WS_SYNC)); then
+  arr "$KEY_PROWLARR" POST "$PR/api/v1/command" '{"name":"ApplicationIndexerSync"}' >/dev/null || true
+  [[ $SEARCH_WRAPPER == true ]] || sleep 10            # Sync abwarten, bevor der Wrapper verschwindet
+fi
+[[ $SEARCH_WRAPPER == true ]] || { exists mediastack-search && remove_ct mediastack-search; }
 
 # ------------------------------ 9c. NZBHydra2 --------------------------------
 if [[ $NZBHYDRA_ENABLED == true ]]; then
@@ -8192,7 +8409,7 @@ $(proxy_active && echo "  HTTPS       $(proxy_url dashboard)  (Proxy ${PROXY_LAN
 $([[ $AIOSTREAMS_ENABLED == true ]] && echo "  AIOStreams  ${AIO_URL:-}/stremio/configure  (Install-Link im Dashboard)")
 $([[ $NZBHYDRA_ENABLED == true ]] && echo "  NZBHydra2   http://$SERVER_IP:$P_NZBHYDRA")
 $([[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "  NZB-Proxy   http://$SERVER_IP:$P_NEWZNAB_PROXY")
-$([[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]] && echo "  W-Suche     http://$SERVER_IP:$P_WHISPARR_SEARCH")
+$([[ $SEARCH_WRAPPER == true ]] && echo "  Suche       http://$SERVER_IP:$P_WHISPARR_SEARCH  (Such-Wrapper)")
 $([[ $PLEX_ENABLED == true ]] && echo "  Plex        http://$SERVER_IP:$P_PLEX/web")
 $([[ $LIDARR_ENABLED == true ]] && echo "  Lidarr      http://$SERVER_IP:$P_LIDARR")
 $(smb_active && echo "  SMB         $(smb_list | jq -r '[.[] | "\(.name) (\(.type))"] | join(", ")') unter $SMB_HOST_DIR")

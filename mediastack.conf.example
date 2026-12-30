@@ -123,7 +123,8 @@
 #NZBHYDRA_VERSION="8.9.0"            # feste Version statt latest
 #NEWZNAB_PROXY_ENABLED=true         # Newznab-Proxy, User-Agent pro Indexer einstellbar
 #WHISPARR_DISCOVER=true             # Dashboard-Bereich „Whisparr entdecken“ (TPDB), braucht TPDB_TOKEN + eigenen Login
-#WHISPARR_SEARCH=true               # Such-Wrapper zwischen Whisparr und Prowlarr (Port P_WHISPARR_SEARCH=5078)
+#SEARCH_WRAPPER=true                # Such-Wrapper zwischen allen Arrs und Prowlarr (Port P_WHISPARR_SEARCH=5078)
+#SEARCH_TIERS="3=1;5=2;7=3"         # Indexer-Stufen (Prowlarr-ID=Stufe) – besser im Dashboard pflegen
 #PLEX_ENABLED=true                  # Plex zusätzlich zu Emby/Jellyfin (Host-Netz, Port 32400; ohne Adult)
 #PLEX_CLAIM="claim-…"               # einmalig von https://plex.tv/claim (4 Min. gültig) – besser im Dashboard eintragen
 #PLEX_WATCHLIST=true                # Plex-Watchlist alle 2 Min. in Seerr anfragen (automatisch freigegeben)
