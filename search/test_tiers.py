@@ -29,6 +29,9 @@ def rss(titles):
             '<channel><newznab:response offset="0" total="%d"/>%s</channel></rss>' % (len(titles), items)).encode()
 
 
+INDEX[0] = {"rss": ["Prowlarr.Test.Ergebnis"]}
+
+
 class Prowlarr(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -155,10 +158,16 @@ check("Sonarr: Treffer von Stufe 2 kommen an", res[2] == ["Frisco.King.S01E01.Ge
 res, asked = burst("sonarr", {"t": "tvsearch", "tvdbid": "999", "season": "1", "ep": "1"})
 check("Alle Stufen leer -> alle drei gefragt", asked == [1, 2, 3], asked)
 
-# 4. RSS nur Stufe 1
+# 4. RSS: Stufe 1 immer echt, Stufe 2/3 höchstens alle 6 Stunden (sonst aus dem Speicher, nie leer)
+INDEX[2]["rss"] = ["Zweit.RSS.2026-GRP"]
 res, asked = burst("radarr", {"t": "movie", "cat": "2000"})
-check("RSS: nur Indexer 1 bei Prowlarr", asked == [1], asked)
-check("RSS: Stufe 1 liefert normal", res[1] == ["Neu.im.RSS.2026.German.1080p-GRP"], res)
+check("RSS erster Abruf: alle echt gefragt (Speicher leer)", asked == [1, 2, 3], asked)
+check("RSS: Stufe 2 liefert ihren Feed (nicht leer, sonst scheitern App-Tests)", res[2] == ["Zweit.RSS.2026-GRP"], res)
+res, asked = burst("radarr", {"t": "movie", "cat": "2000"})
+check("RSS zweiter Abruf: nur Stufe 1 echt, 2/3 aus dem Speicher", asked == [1] and res[2] == ["Zweit.RSS.2026-GRP"], (asked, res))
+# Prowlarrs Verbindungstest: Test-Indexer 0 geht immer durch
+n = len(CALLS); get("/radarr/0/api?t=movie&cat=2000&apikey=PK")
+check("Prowlarr-Test (Indexer 0) wird durchgereicht", CALLS[n:] and CALLS[n][0] == 0, CALLS[n:])
 
 # 5. Deutsche Serien-Titel
 res, asked = burst("sonarr", {"t": "tvsearch", "tvdbid": "300", "season": "1", "ep": "1"}, ixs=(1,))
@@ -196,7 +205,7 @@ check("Radarr hat geholt -> keine erneute Suche", len([x for x in ARRLOG if x[0]
 urllib.request.urlopen(BASE + "/radarr/2/api?t=caps&apikey=PK").read()
 check("Caps gehen auch bei Stufe 2 durch", CALLS[-1][:2] == (2, "caps"), CALLS[-1])
 page = urllib.request.urlopen(urllib.request.Request(BASE + "/", headers={"Authorization": "Basic YWRtaW46Z2VoZWlt"})).read().decode()
-check("Statusseite zeigt Stufen und Apps", "Indexer-Stufen" in page and "Sonarr" in page and "übersprungen" in page)
+check("Statusseite zeigt Stufen und Apps", "Indexer-Stufen" in page and "Sonarr" in page and "RSS aus Speicher" in page)
 check("Statusseite zeigt Indexer-Namen statt nur IDs", "House of Usenet <span class=d>(2)</span>" in page and "NZBgeek" in page, page[page.find("Indexer-Stufen"):][:600])
 check("Auch noch ungenutzte Indexer stehen in der Liste", "Noch ungenutzt" in page)
 print("\nalle Tests bestanden" if ok else "\nFEHLER")

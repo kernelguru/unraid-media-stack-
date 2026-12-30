@@ -522,6 +522,29 @@ BURST = 60                      # Anfragen einer Suche (alle Indexer parallel) k
 REPEAT_WIN = 30 * 60            # gleiche Suche erneut innerhalb dieser Zeit -> an alle Stufen
 ESC_TTL = 6 * 3600              # so lange gilt die Freigabe für alle Stufen
 GRAB_WAIT = float(os.environ.get("GRAB_WAIT", "240"))            # danach prüfen, ob die App etwas geholt hat
+RSS_TTL = float(os.environ.get("RSS_TTL", str(6 * 3600)))         # RSS bei Stufe 2/3 höchstens so oft echt abfragen
+rss_lock = threading.Lock()
+RSS_CACHE = {}                  # (indexer, abfrage ohne apikey) -> (zeit, status, header, body)
+
+
+def rss_cached(ixid, rest, headers):
+    """RSS für Stufe 2/3: echte Abfrage höchstens alle RSS_TTL, sonst die letzte Antwort.
+    Nie leer antworten – die Apps testen Indexer beim Anlegen über RSS."""
+    u = urllib.parse.urlsplit(rest)
+    k = (ixid, "&".join(sorted(x for x in u.query.split("&") if not x.lower().startswith("apikey="))))
+    with rss_lock:
+        hit = RSS_CACHE.get(k)
+    if hit and time.time() - hit[0] < RSS_TTL:
+        tstat(ixid, "rss_skipped")
+        return hit[1], hit[2], hit[3]
+    st, hd, body = prowlarr(rest, headers)
+    if st == 200:
+        with rss_lock:
+            RSS_CACHE[k] = (time.time(), st, hd, body)
+            if len(RSS_CACHE) > 500:
+                for old in sorted(RSS_CACHE, key=lambda x: RSS_CACHE[x][0])[:100]:
+                    RSS_CACHE.pop(old, None)
+    return st, hd, body
 ID_KEYS = ("imdbid", "tmdbid", "tvdbid", "tvmazeid", "rid", "traktid", "season", "ep", "artist", "album", "label", "track", "year", "genre")
 NOKEY = ("apikey", "offset", "limit", "extended", "o", "attrs")
 
@@ -900,7 +923,7 @@ h1{font-size:18px}h2{font-size:15px;margin-top:22px;color:#9aa2ad}.k{display:fle
 .k b{display:block;font-size:20px}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #2a2e37;padding:5px 4px;vertical-align:top;text-align:left}
 th{color:#9aa2ad;font-weight:500}.d{color:#9aa2ad}pre{white-space:pre-wrap;font-size:12px;background:#1b1e24;padding:10px;border-radius:8px}</style></head><body>
 <h1>Such-Wrapper</h1><div class="k">{{kpis}}</div>
-<h2>Indexer-Stufen {{tierstate}}</h2><table><tr><th>Indexer</th><th>Stufe</th><th>gefragt</th><th>mit Treffern</th><th>übersprungen</th><th>RSS übersprungen</th></tr>{{tiers}}</table>
+<h2>Indexer-Stufen {{tierstate}}</h2><table><tr><th>Indexer</th><th>Stufe</th><th>gefragt</th><th>mit Treffern</th><th>übersprungen</th><th>RSS aus Speicher</th></tr>{{tiers}}</table>
 <h2>Je App</h2><table><tr><th>App</th><th>Suchen</th><th>deutsch umbenannt</th><th>per Umlaut gerettet</th><th>erneut gesucht</th></tr>{{apps}}</table>
 <h2>Whisparr: was wirkt (Erfolgsquote je Suchbegriff-Art)</h2><table>{{kinds}}</table>
 <h2>Whisparr: ohne passenden Treffer ({{nmiss}}) – hier hilft nur die Suche von Hand</h2><table>{{misses}}</table><h2>Zuletzt</h2><pre>{{recent}}</pre></body></html>"""
@@ -998,10 +1021,11 @@ class H(BaseHTTPRequestHandler):
             if not m or t in ("", "caps") or qs.get("offset", "0") not in ("", "0"):
                 return self.reply(*prowlarr(rest, hdrs))          # Caps, Downloads, Folgeseiten: unverändert
             ixid = int(m[1])
+            if ixid == 0:
+                return self.reply(*prowlarr(rest, hdrs))          # Prowlarrs Verbindungstest (Test-Indexer 0)
             if is_rss(qs):
                 if tier_of(ixid) > 1:
-                    tstat(ixid, "rss_skipped")
-                    return self.reply(*empty())                    # RSS nur bei Stufe 1
+                    return self.reply(*rss_cached(ixid, rest, hdrs))   # Stufe 2/3: RSS selten, aus dem Speicher
                 return self.reply(*prowlarr(rest, hdrs))
             key = search_key(app, qs)
             if TIERS_ON:

@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.21.2"
+SCRIPT_VERSION="4.21.3"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -2594,7 +2594,7 @@ PYAGENT
   "group": "Such-Wrapper",
   "label": "Indexer-Stufen",
   "type": "tiers",
-  "help": "Stufe 1 wird immer zuerst gefragt und bekommt als einzige RSS. Stufe 2/3 nur, wenn die Stufe davor nichts liefert. Ohne Indexer auf Stufe 1 sind die Stufen aus. Wiederholte Suchen und Suchen ohne Grab gehen an alle.",
+  "help": "Stufe 1 wird immer zuerst gefragt, ihr RSS läuft normal. Stufe 2/3 nur, wenn die Stufe davor nichts liefert; ihr RSS höchstens alle 6 Stunden. Ohne Indexer auf Stufe 1 sind die Stufen aus. Wiederholte Suchen und Suchen ohne Grab gehen an alle.",
   "effect": "Such-Wrapper wird neu gestartet"
  },
  {

@@ -307,12 +307,12 @@ Radarr/Sonarr/Lidarr/Whisparr ──► mediastack-search (:5078) ──► Prow
 
 Im Dashboard unter **Einstellungen → Such-Wrapper → Indexer-Stufen**. Die Liste kommt live aus Prowlarr.
 
-- **Stufe 1** wird immer zuerst gefragt und bekommt **als einzige RSS**.
+- **Stufe 1** wird immer zuerst gefragt, ihr RSS läuft normal. Bei **Stufe 2/3** fragt der Wrapper den RSS-Feed höchstens alle 6 Stunden echt ab und antwortet sonst aus dem Zwischenspeicher. Leer antwortet er nie, sonst scheitern die Tests der Apps beim Anlegen von Indexern.
 - **Stufe 2** wird nur gefragt, wenn Stufe 1 nichts liefert. **Stufe 3** nur, wenn auch Stufe 2 nichts liefert. Die Anfragen an die anderen Stufen bekommen dann eine leere Antwort, bei deren Indexern kommt nichts an.
 - **Eskalation an alle Stufen:**
   - Wird dieselbe Suche innerhalb von 30 Minuten wiederholt, etwa eine Interaktive Suche ein zweites Mal, geht sie an alle Stufen.
   - Holt Radarr bzw. Sonarr 4 Minuten nach einer Suche nichts aus den Treffern von Stufe 1, gibt der Wrapper den Titel frei und stößt die Suche in der App neu an.
-- Ohne Indexer auf Stufe 1 sind die Stufen aus.
+- Ohne Indexer auf Stufe 1 sind die Stufen aus. Prowlarrs Verbindungstest (Test-Indexer 0) geht immer unverändert durch.
 
 So sehen die Indexer weniger Anfragen ohne Grab, die bei vielen Indexern wie Streaming aussehen.
 
