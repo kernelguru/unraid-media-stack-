@@ -6,7 +6,7 @@ import json, os, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TMP = tempfile.mkdtemp()
-for n, v in (("rk", "RKEY"), ("sk", "SKEY"), ("lk", "LKEY"), ("ek", "EKEY"), ("ap", "geheim")):
+for n, v in (("pk", "PKEY"), ("rk", "RKEY"), ("sk", "SKEY"), ("lk", "LKEY"), ("ek", "EKEY"), ("ap", "geheim")):
     open(os.path.join(TMP, n), "w").write(v)
 
 # Indexer -> Suchschlüssel -> Releases
@@ -35,6 +35,11 @@ class Prowlarr(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
         q = dict(urllib.parse.parse_qsl(u.query))
+        if u.path == "/api/v1/indexer":
+            assert self.headers.get("X-Api-Key") == "PKEY"
+            b = json.dumps([{"id": 1, "name": "NZBgeek"}, {"id": 2, "name": "House of Usenet"}, {"id": 3, "name": "DrunkenSlug"},
+                            {"id": 9, "name": "Noch ungenutzt"}]).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         ix = int(u.path.strip("/").split("/")[0])
         CALLS.append((ix, q.get("t"), q.get("q") or q.get("tmdbid") or q.get("tvdbid") or "rss"))
         time.sleep(0.3)                                   # Indexer antworten nicht sofort
@@ -102,7 +107,7 @@ def serve(h):
 PU, AU, SU = serve(Prowlarr), serve(Arr), serve(Seerr)
 os.environ.update(PROWLARR_URL=PU, RADARR_URL=AU, SONARR_URL=AU, LIDARR_URL=AU, SEERR_URL=SU, DATA_DIR=TMP,
                   RADARR_KEY_FILE=os.path.join(TMP, "rk"), SONARR_KEY_FILE=os.path.join(TMP, "sk"), LIDARR_KEY_FILE=os.path.join(TMP, "lk"),
-                  SEERR_KEY_FILE=os.path.join(TMP, "ek"), ADMIN_USER="admin", ADMIN_PASS_FILE=os.path.join(TMP, "ap"),
+                  SEERR_KEY_FILE=os.path.join(TMP, "ek"), PROWLARR_KEY_FILE=os.path.join(TMP, "pk"), ADMIN_USER="admin", ADMIN_PASS_FILE=os.path.join(TMP, "ap"),
                   SEARCH_TIERS="1=1;2=2;3=3", TIER_APPEAR_WAIT="1", GRAB_WAIT="1.5", WHISPARR_URL="")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import search  # noqa: E402
@@ -192,5 +197,7 @@ urllib.request.urlopen(BASE + "/radarr/2/api?t=caps&apikey=PK").read()
 check("Caps gehen auch bei Stufe 2 durch", CALLS[-1][:2] == (2, "caps"), CALLS[-1])
 page = urllib.request.urlopen(urllib.request.Request(BASE + "/", headers={"Authorization": "Basic YWRtaW46Z2VoZWlt"})).read().decode()
 check("Statusseite zeigt Stufen und Apps", "Indexer-Stufen" in page and "Sonarr" in page and "übersprungen" in page)
+check("Statusseite zeigt Indexer-Namen statt nur IDs", "House of Usenet <span class=d>(2)</span>" in page and "NZBgeek" in page, page[page.find("Indexer-Stufen"):][:600])
+check("Auch noch ungenutzte Indexer stehen in der Liste", "Noch ungenutzt" in page)
 print("\nalle Tests bestanden" if ok else "\nFEHLER")
 sys.exit(0 if ok else 1)

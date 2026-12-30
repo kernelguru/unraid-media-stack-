@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.21.1"
+SCRIPT_VERSION="4.21.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -8180,11 +8180,13 @@ if [[ $SEARCH_WRAPPER == true ]]; then
       printf '%s' "$KEY_SONARR" > "$WS_APP/sonarr_key"
       printf '%s' "${KEY_WHISPARR:-}" > "$WS_APP/whisparr_key"
       printf '%s' "${KEY_LIDARR:-}" > "$WS_APP/lidarr_key"
-      printf '%s' "$_seerr_key" > "$WS_APP/seerr_key" )
+      printf '%s' "$_seerr_key" > "$WS_APP/seerr_key"
+      printf '%s' "$KEY_PROWLARR" > "$WS_APP/prowlarr_key" )
     chown "$PUID:$PGID" "$WS_APP"/*
-    _wssig=$(cat "$WS_APP"/{search.py,admin_pass,radarr_key,sonarr_key,whisparr_key,lidarr_key,seerr_key} | md5sum | cut -c1-12)
+    _wssig=$(cat "$WS_APP"/{search.py,admin_pass,radarr_key,sonarr_key,whisparr_key,lidarr_key,seerr_key,prowlarr_key} | md5sum | cut -c1-12)
     _wsenv=(-e "PROWLARR_URL=$PR" -e "RADARR_URL=$RA" -e "SONARR_URL=$SO" -e "SEERR_URL=http://$SERVER_IP:$P_SEERR"
             -e RADARR_KEY_FILE=/app/radarr_key -e SONARR_KEY_FILE=/app/sonarr_key -e SEERR_KEY_FILE=/app/seerr_key
+            -e PROWLARR_KEY_FILE=/app/prowlarr_key
             -e "SEARCH_TIERS=$SEARCH_TIERS")
     [[ $WHISPARR_ENABLED == true ]] && _wsenv+=(-e "WHISPARR_URL=$WH" -e WHISPARR_KEY_FILE=/app/whisparr_key) || _wsenv+=(-e "WHISPARR_URL=")
     [[ $LIDARR_ENABLED == true ]] && _wsenv+=(-e "LIDARR_URL=$LI" -e LIDARR_KEY_FILE=/app/lidarr_key)

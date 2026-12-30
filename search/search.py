@@ -532,6 +532,30 @@ ESC = {}                        # suchschlüssel -> freigegeben bis
 GRAB_CHECKED = {}               # suchschlüssel -> zeitpunkt der letzten Prüfung
 
 
+PROWLARR_KEY = read_file("PROWLARR_KEY_FILE")
+names_lock = threading.Lock()
+IXNAMES = {"t": 0, "map": {}}
+
+
+def ix_names():
+    """Indexer-Namen aus Prowlarr (nur für die Statusseite), 10 Minuten zwischengespeichert."""
+    with names_lock:
+        if time.time() - IXNAMES["t"] < 600 or not PROWLARR_KEY:
+            return IXNAMES["map"]
+    try:
+        req = urllib.request.Request(PROWLARR + "/api/v1/indexer", headers={"X-Api-Key": PROWLARR_KEY, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            m = {int(x["id"]): x.get("name") or "?" for x in json.loads(r.read().decode(errors="replace") or "[]") if isinstance(x, dict) and "id" in x}
+    except Exception as e:
+        log("Indexer-Namen", e)
+        m = None
+    with names_lock:
+        IXNAMES["t"] = time.time() if m is not None else time.time() - 540     # bei Fehler in 1 Min. erneut
+        if m is not None:
+            IXNAMES["map"] = m
+        return IXNAMES["map"]
+
+
 def tier_of(ixid):
     return TIERS.get(ixid, 2) if TIERS_ON else 0
 
@@ -876,7 +900,7 @@ h1{font-size:18px}h2{font-size:15px;margin-top:22px;color:#9aa2ad}.k{display:fle
 .k b{display:block;font-size:20px}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #2a2e37;padding:5px 4px;vertical-align:top;text-align:left}
 th{color:#9aa2ad;font-weight:500}.d{color:#9aa2ad}pre{white-space:pre-wrap;font-size:12px;background:#1b1e24;padding:10px;border-radius:8px}</style></head><body>
 <h1>Such-Wrapper</h1><div class="k">{{kpis}}</div>
-<h2>Indexer-Stufen {{tierstate}}</h2><table><tr><th>Indexer (ID)</th><th>Stufe</th><th>gefragt</th><th>mit Treffern</th><th>übersprungen</th><th>RSS übersprungen</th></tr>{{tiers}}</table>
+<h2>Indexer-Stufen {{tierstate}}</h2><table><tr><th>Indexer</th><th>Stufe</th><th>gefragt</th><th>mit Treffern</th><th>übersprungen</th><th>RSS übersprungen</th></tr>{{tiers}}</table>
 <h2>Je App</h2><table><tr><th>App</th><th>Suchen</th><th>deutsch umbenannt</th><th>per Umlaut gerettet</th><th>erneut gesucht</th></tr>{{apps}}</table>
 <h2>Whisparr: was wirkt (Erfolgsquote je Suchbegriff-Art)</h2><table>{{kinds}}</table>
 <h2>Whisparr: ohne passenden Treffer ({{nmiss}}) – hier hilft nur die Suche von Hand</h2><table>{{misses}}</table><h2>Zuletzt</h2><pre>{{recent}}</pre></body></html>"""
@@ -894,9 +918,12 @@ def status_page():
     for g, ks in sorted(kinds.items()):
         for k, (tr, wi) in sorted(ks.items(), key=lambda kv: -kv[1][1]):
             kr.append("<tr><td>%s</td><td>%s</td><td>%d von %d</td></tr>" % ("Szene" if g == "scene" else "Film", html.escape(KIND_NAME.get(k, k)), wi, tr))
-    ids = sorted(set(tiers) | {str(i) for i in TIERS}, key=lambda x: (TIERS.get(int(x), 2), int(x)))
+    names = ix_names()
+    ids = sorted(set(tiers) | {str(i) for i in TIERS} | {str(i) for i in names},
+                 key=lambda x: (TIERS.get(int(x), 2), (names.get(int(x)) or "").lower(), int(x)))
+    label = lambda x: html.escape(names.get(int(x)) or "Indexer %s" % x) + ' <span class=d>(%s)</span>' % html.escape(x)
     tr_ = ["<tr><td>%s</td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>" % (
-        html.escape(x), TIERS.get(int(x), 2) if TIERS_ON else "–", tiers.get(x, {}).get("asked", 0), tiers.get(x, {}).get("found", 0),
+        label(x), TIERS.get(int(x), 2) if TIERS_ON else "–", tiers.get(x, {}).get("asked", 0), tiers.get(x, {}).get("found", 0),
         tiers.get(x, {}).get("suppressed", 0), tiers.get(x, {}).get("rss_skipped", 0)) for x in ids]
     ar = ["<tr><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>" % (
         a.capitalize(), v.get("searches", 0), v.get("renamed", 0), v.get("umlaut_rescued", 0), v.get("researched", 0)) for a, v in sorted(apps.items())]
