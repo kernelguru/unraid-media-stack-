@@ -272,6 +272,7 @@ So funktioniert die Einstellungsseite:
 - **Bibliotheken:** Filme, Serien, Musik, jeweils mit den lokalen Ordnern und den passenden SMB-Freigaben. Adult kommt nicht nach Plex.
 - **Streaming-freundlich:** Abgeschaltet sind Vorschaubilder, Kapitelbilder, Intro-, Abspann- und Werbe-Erkennung, Lautstärke- und Musik-Analyse, die tiefe Medienanalyse und das Überwachen der Ordner. Auf dem Usenet-Mount würde sonst jede Datei einmal komplett gestreamt. Neue Dateien melden Radarr, Sonarr und Lidarr direkt an Plex.
 - Plex läuft im Host-Netz (Port 32400) und bekommt eine vorhandene `/dev/dri` für Hardware-Transcoding durchgereicht. Das braucht bei Plex einen Plex Pass.
+- **Plex-Watchlist → Seerr** (`PLEX_WATCHLIST=true`): Der Dashboard-Agent liest alle 2 Minuten die Watchlist deines Plex-Kontos und fragt neue Titel in Seerr an, Serien mit allen Staffeln. Die Anfragen laufen über den Seerr-API-Key, also als Admin, und sind damit automatisch freigegeben. Was schon vorhanden oder angefragt ist, wird übersprungen, jeder Titel nur einmal. Seerr bleibt dabei bei Emby/Jellyfin. Die Dashboard-Karte „Plex-Watchlist“ zeigt den letzten Abgleich und die zuletzt angefragten Titel, „Jetzt abgleichen“ startet ihn sofort.
 
 ## Musik und Lidarr
 

@@ -126,6 +126,7 @@
 #WHISPARR_SEARCH=true               # Such-Wrapper zwischen Whisparr und Prowlarr (Port P_WHISPARR_SEARCH=5078)
 #PLEX_ENABLED=true                  # Plex zusätzlich zu Emby/Jellyfin (Host-Netz, Port 32400; ohne Adult)
 #PLEX_CLAIM="claim-…"               # einmalig von https://plex.tv/claim (4 Min. gültig) – besser im Dashboard eintragen
+#PLEX_WATCHLIST=true                # Plex-Watchlist alle 2 Min. in Seerr anfragen (automatisch freigegeben)
 #LIDARR_ENABLED=true                # Lidarr für Musik (Port P_LIDARR=8686, InfiniDysk-Kategorie CAT_MUSIC="music")
 # Externe SMB-Freigaben (nur lesend) – am einfachsten im Dashboard pflegen. Hier als JSON möglich:
 #SMB_SHARES='[{"name":"nas-filme","type":"movies","host":"192.168.1.10","share":"Filme","path":"","user":"marc","pass":"…"}]'

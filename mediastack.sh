@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.19.2"
+SCRIPT_VERSION="4.20.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -209,6 +209,7 @@ DISCOVER_PASS=""
 WHISPARR_SEARCH=false                # Such-Wrapper zwischen Whisparr und Prowlarr (bessere Suchbegriffe, Zuordnung)
 PLEX_ENABLED=false                   # Plex zusätzlich zu Emby/Jellyfin (Filme, Serien, Musik – ohne Adult)
 PLEX_CLAIM=""                        # einmalig: Claim-Token von https://plex.tv/claim (4 Min. gültig)
+PLEX_WATCHLIST=false                 # Plex-Watchlist alle 2 Min. in Seerr anfragen (automatisch freigegeben)
 LIDARR_ENABLED=false                 # Lidarr für Musik (InfiniDysk-Kategorie CAT_MUSIC, Ablage /data/media/music)
 SMB_SHARES=""                        # externe SMB-Freigaben – im Dashboard pflegen (JSON, Base64)
 SMB_HOST_DIR=""                      # Mount-Ordner auf dem Host (leer: /mnt/mediastack-smb, Unraid /mnt/remotes/mediastack-smb)
@@ -311,7 +312,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH PLEX_ENABLED PLEX_CLAIM LIDARR_ENABLED SMB_SHARES THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH PLEX_ENABLED PLEX_CLAIM PLEX_WATCHLIST LIDARR_ENABLED SMB_SHARES THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -391,6 +392,11 @@ smb_bind() { smb_active && printf '%s\n' -v "$SMB_HOST_DIR:$SMB_CT:rslave"; retu
 music_local() { [[ $LIDARR_ENABLED == true || -d $DATA/media/music ]]; }
 managed_ct() { [[ $(docker inspect -f '{{index .Config.Labels "mediastack.hash"}}' "$1" 2>/dev/null) =~ ^[0-9a-f]{12}$ ]]; }
 uenc() { jq -rn --arg s "$1" '$s | @uri'; }
+plex_token() {  # leer, solange Plex nicht angemeldet ist – nie ein Fehlercode (pipefail)
+  local t; t=$(grep -o 'PlexOnlineToken="[^"]*"' "$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml" 2>/dev/null \
+               | head -1 | cut -d'"' -f2) || t=""
+  printf '%s' "$t"
+}
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -1183,6 +1189,157 @@ def local_version():
         return None
 
 
+# ---- Plex-Watchlist -> Seerr ------------------------------------------------------
+# Alle 2 Minuten die Watchlist des Plex-Kontos lesen (Token des eigenen Plex-Servers) und neue
+# Titel in Seerr anfragen. Über den API-Key = als Admin, daher automatisch freigegeben.
+WL_STATE = "/state/watchlist.json"
+WL_INTERVAL = int(CONF.get("watchlist_interval") or 120)
+PLEX_DISCOVER = CONF.get("plex_discover") or "https://discover.provider.plex.tv"
+wl_lock = threading.Lock()
+wl_now = threading.Event()
+WL = {"t": 0, "error": "", "count": 0, "requested": 0, "done": {}, "recent": []}
+
+
+def wl_load():
+    try:
+        d = json.load(open(WL_STATE))
+        WL["done"] = d.get("done") or {}
+        WL["recent"] = d.get("recent") or []
+        WL["requested"] = int(d.get("requested") or 0)
+    except (OSError, ValueError):
+        pass
+
+
+def wl_save():
+    tmp = WL_STATE + ".tmp"
+    with wl_lock:
+        data = {"done": WL["done"], "recent": WL["recent"][:30], "requested": WL["requested"]}
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, WL_STATE)
+
+
+def plex_tv(url):
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Plex-Token": CONF.get("plex_token") or "",
+                                               "X-Plex-Product": "mediastack", "X-Plex-Client-Identifier": "mediastack-watchlist"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode(errors="replace") or "{}")
+
+
+def wl_items():
+    out, start = [], 0
+    while start < 2000:
+        r = plex_tv(f"{PLEX_DISCOVER}/library/sections/watchlist/all?includeGuids=1"
+                    f"&X-Plex-Container-Start={start}&X-Plex-Container-Size=100")
+        md = (r.get("MediaContainer") or {}).get("Metadata") or []
+        out += [m for m in md if isinstance(m, dict)]
+        if len(md) < 100:
+            break
+        start += 100
+    return out
+
+
+def wl_tmdb(it):
+    guids = it.get("Guid") or []
+    if not guids and it.get("ratingKey"):
+        r = plex_tv(f"{PLEX_DISCOVER}/library/metadata/{urllib.parse.quote(str(it['ratingKey']))}?includeGuids=1")
+        md = (r.get("MediaContainer") or {}).get("Metadata") or [{}]
+        guids = md[0].get("Guid") or []
+    for g in guids:
+        m = re.match(r"^tmdb://(\d+)$", str(g.get("id", "") if isinstance(g, dict) else g))
+        if m:
+            return int(m[1])
+    return None
+
+
+def seerr_api(method, path, body=None):
+    req = urllib.request.Request((CONF.get("seerr_url") or "") + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"X-Api-Key": CONF.get("seerr_key") or "", "Content-Type": "application/json",
+                                          "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read().decode(errors="replace")
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode(errors="replace") or "{}")
+        except ValueError:
+            return e.code, {}
+
+
+def wl_handle(it):
+    """-> (Ergebnis, endgültig?)"""
+    kind = {"movie": "movie", "show": "tv"}.get(it.get("type"))
+    if not kind:
+        return "kein Film/keine Serie", True
+    tmdb = wl_tmdb(it)
+    if not tmdb:
+        return "ohne TMDB-ID", True
+    st, m = seerr_api("GET", f"/api/v1/{kind}/{tmdb}")
+    if st == 200:
+        status = ((m or {}).get("mediaInfo") or {}).get("status")
+        if status == 5:
+            return "schon vorhanden", True
+        if status in (2, 3, 4):
+            return "schon angefragt", True
+    elif st in (401, 403):
+        return "Seerr lehnt den API-Key ab", False
+    body = {"mediaType": kind, "mediaId": tmdb}
+    if kind == "tv":
+        body["seasons"] = "all"
+    st, r = seerr_api("POST", "/api/v1/request", body)
+    if st in (200, 201):
+        return "angefragt", True
+    if st == 409:
+        return "schon angefragt", True
+    return f"Seerr {st}: {str((r or {}).get('message') or '')[:120]}", False
+
+
+def wl_cycle():
+    items = wl_items()
+    new = 0
+    for it in items:
+        key = str(it.get("ratingKey") or it.get("guid") or "")
+        if not key or key in WL["done"]:
+            continue
+        title = "%s (%s)" % (it.get("title") or "?", it.get("year") or "–")
+        res, final = wl_handle(it)
+        with wl_lock:
+            if final:
+                WL["done"][key] = {"t": time.time(), "title": title, "res": res}
+            if res == "angefragt":
+                WL["requested"] += 1
+                new += 1
+                WL["recent"] = ([time.strftime("%d.%m. %H:%M") + "  " + title] + WL["recent"])[:30]
+            elif not final:
+                WL["error"] = f"{title}: {res}"
+    with wl_lock:
+        WL["t"], WL["count"] = time.time(), len(items)
+        if all(str(i.get("ratingKey") or "") in WL["done"] for i in items):
+            WL["error"] = ""
+    if new or items:
+        wl_save()
+    return new
+
+
+def wl_loop():
+    wl_load()
+    time.sleep(20)
+    while True:
+        if CONF.get("watchlist") and CONF.get("plex_token") and CONF.get("seerr_key"):
+            try:
+                wl_cycle()
+            except urllib.error.HTTPError as e:
+                with wl_lock:
+                    WL["error"] = "plex.tv: Token abgelehnt" if e.code in (401, 403) else f"plex.tv HTTP {e.code}"
+            except Exception as e:
+                with wl_lock:
+                    WL["error"] = str(e)[:200]
+        wl_now.wait(WL_INTERVAL)
+        wl_now.clear()
+
+
 def remote_version():
     if time.time() - remote["t"] > 1800:
         try:
@@ -1823,6 +1980,11 @@ class H(BaseHTTPRequestHandler):
             ps = proxy_status()
             if ps:
                 system["mediastack-proxy"] = ps
+            if CONF.get("watchlist"):
+                with wl_lock:
+                    system["plex-watchlist"] = {"running": not WL["error"], "summary": {
+                        "t": WL["t"], "count": WL["count"], "requested": WL["requested"], "error": WL["error"],
+                        "recent": WL["recent"][:10], "interval": WL_INTERVAL}}
             for c in ("mediastack-themes", "mediastack-backdrops", "mediastack-agent"):
                 st, info = docker("GET", f"/containers/{c}/json")
                 if st == 200 and isinstance(info, dict):
@@ -1995,6 +2157,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(*r)
         if p == "/api/restart":
             c = b.get("container")
+            if c == "plex-watchlist":
+                wl_now.set()
+                return self.send(200, {"ok": True})
             if c == "mediastack-agent":
                 # sich selbst neu starten: erst antworten, dann über die Docker-API
                 threading.Timer(1.0, lambda: docker("POST", "/containers/mediastack-agent/restart?t=5")).start()
@@ -2015,6 +2180,7 @@ class H(BaseHTTPRequestHandler):
 
 
 threading.Thread(target=image_loop, daemon=True).start()
+threading.Thread(target=wl_loop, daemon=True).start()
 ThreadingHTTPServer(("0.0.0.0", 8091), H).serve_forever()
 PYAGENT
   local cts=() c dkey=""
@@ -2029,10 +2195,13 @@ PYAGENT
         --arg tpdb "${TPDB_TOKEN:-}" --arg dk "$dkey" --arg wu "http://$SERVER_IP:$P_WHISPARR" \
         --arg wk "$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$APPDATA/whisparr/config.xml" 2>/dev/null)" \
         --argjson disc "$([[ $WHISPARR_DISCOVER == true && $WHISPARR_ENABLED == true ]] && echo true || echo false)" \
+        --arg ptok "$([[ $PLEX_ENABLED == true ]] && plex_token)" --arg su "http://$SERVER_IP:$P_SEERR" \
+        --arg sk "$(jq -r '.main.apiKey // empty' "$APPDATA/seerr/settings.json" 2>/dev/null || true)" \
+        --argjson wlon "$([[ $PLEX_WATCHLIST == true && $PLEX_ENABLED == true ]] && echo true || echo false)" \
         --argjson ndv "$(nd_ver)" --argjson px "$(proxy_active && jq -nc --arg d "$PROXY_DOMAIN" --arg c "$PROXY_CHALLENGE" --arg pv "$PROXY_DNS_PROVIDER" \
             --arg ip "${PROXY_IP:-$SERVER_IP}" '{domain:$d, challenge:$c, provider:$pv, ip:$ip}' || echo null)" \
         --args '{proxy:$px, user:$u, pass:$p, state:$st, self:$self, script_dir:$dir, script_name:$name,
-                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, discover_key:$dk, containers:$ARGS.positional}' "${cts[@]}" \
+                 repo_raw:$repo, github_token:$ght, gotify_url:$gu, gotify_token:$gt, gotify_priority:$gp, nd_ver:$ndv, job_image:$img, tz:$tz, tpdb_token:$tpdb, whisparr_url:$wu, whisparr_key:$wk, discover:$disc, discover_key:$dk, watchlist:$wlon, plex_token:$ptok, seerr_url:$su, seerr_key:$sk, containers:$ARGS.positional}' "${cts[@]}" \
      > "$AGENT_APP/agent.json.tmp" && chmod 600 "$AGENT_APP/agent.json.tmp" \
      && mv -f "$AGENT_APP/agent.json.tmp" "$AGENT_APP/agent.json"
   # Einstellungsseite: Schema, DNS-Anbieter, gesperrte Schlüssel, aktuelle Werte
@@ -2113,6 +2282,14 @@ PYAGENT
   "type": "secret",
   "help": "nur für die erste Anmeldung: plex.tv/claim – 4 Minuten gültig, also direkt vor dem Speichern holen",
   "effect": "Plex wird angemeldet"
+ },
+ {
+  "key": "PLEX_WATCHLIST",
+  "group": "Mediaserver",
+  "label": "… Plex-Watchlist → Seerr",
+  "type": "bool",
+  "help": "Was du in Plex auf deine Watchlist setzt, wird alle 2 Minuten in Seerr angefragt und automatisch freigegeben (Serien mit allen Staffeln). Braucht ein angemeldetes Plex.",
+  "effect": "Dashboard-Agent wird neu gestartet"
  },
  {
   "key": "JELLYFIN_HWACCEL",
@@ -4060,6 +4237,8 @@ const SYS = {
                          btn: '♪ Jetzt scannen', ask: 'Theme-Scan jetzt starten?' },
   'mediastack-backdrops': { name: 'Theme-Videos', desc: 'Hintergrund-Videos aus Filmen und Serien', icon: '',
                          btn: '▶ Jetzt starten', ask: 'Theme-Videos jetzt erzeugen (ohne Zeitfenster, max. Titel pro Nacht)?' },
+  'plex-watchlist':    { name: 'Plex-Watchlist', desc: 'Watchlist → Anfrage in Seerr', icon: '',
+                         btn: '⟳ Jetzt abgleichen', ask: 'Plex-Watchlist jetzt abgleichen?' },
   'mediastack-agent':  { name: 'Dashboard-Agent', desc: 'Aktionen, Versions- und Image-Check', icon: '',
                          btn: '↻ Neu starten', ask: 'Agent neu starten? Du musst dich danach neu anmelden.' },
 };
@@ -4083,7 +4262,11 @@ function renderSystem(sys) {
     el.querySelector('.desc').textContent = d.desc;
     let txt = s.running ? 'läuft' : 'gestoppt';
     const sm = s.summary;
-    if (sm && c === 'mediastack-backdrops') {
+    if (sm && c === 'plex-watchlist') {
+      txt = sm.t ? `zuletzt ${ago(sm.t)} · ${sm.count} auf der Watchlist · ${sm.requested} angefragt · alle ${Math.round(sm.interval / 60)} Min.`
+                 : 'erster Abgleich in Kürze';
+      if (sm.error) txt += ` · ${sm.error}`;
+    } else if (sm && c === 'mediastack-backdrops') {
       const lr = sm.last_run;
       txt = `${sm.present} von ${sm.total} mit Video · ${sm.gpu ? 'GPU' : 'CPU'} · nachts ${sm.window}, max. ${sm.per_night}` +
             (lr ? ` · letzter Lauf ${ago(lr.t)}: ${lr.new} neu, ${lr.open} offen` : ' · noch kein Lauf') +
@@ -4120,6 +4303,7 @@ function renderSystem(sys) {
       add('Fehler', (sm.errors || []).map(e => `${e.title}: ${e.why || 'unbekannt'}`));
       add('Ordner fehlen', (sm.missing_list || []).map(m => `${m.title} – ${m.path}`));
       add('Ohne Theme', sm.nones || []);
+      add('Zuletzt angefragt', sm.recent || []);
     }
     const r = document.createElement('div'); r.className = 'acts';
     const b = document.createElement('button'); b.textContent = d.btn;
@@ -6353,11 +6537,6 @@ run_ct "$MS_CT" $P_JELLYFIN "$ICON/$MS_CT.png" -- \
   "$MS_IMG"
 
 # Plex zusätzlich (Host-Netz, Port 32400). Der Claim-Token wird nur gebraucht, bis Plex angemeldet ist.
-PLEX_PREFS="$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml"
-plex_token() {  # leer, solange Plex nicht angemeldet ist – nie ein Fehlercode (pipefail)
-  local t; t=$(grep -o 'PlexOnlineToken="[^"]*"' "$PLEX_PREFS" 2>/dev/null | head -1 | cut -d'"' -f2) || t=""
-  printf '%s' "$t"
-}
 if [[ $PLEX_ENABLED == true ]]; then
   _plex_env=(-e VERSION=docker)
   [[ -z $(plex_token) && -n ${PLEX_CLAIM:-} ]] && _plex_env+=(-e "PLEX_CLAIM=$PLEX_CLAIM")
