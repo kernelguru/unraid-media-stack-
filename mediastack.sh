@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.19.1"
+SCRIPT_VERSION="4.19.2"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -6895,6 +6895,15 @@ fi
 plexc() {  # METHOD PFAD -> JSON (Token im Header)
   curl -fsS -m 30 -X "$1" -H "X-Plex-Token: $PLEX_TOKEN" -H 'Accept: application/json' "http://127.0.0.1:$P_PLEX$2"
 }
+plex_try() {  # METHOD PFAD -> 0/1, bei Fehler Plex' Antwort in PLEX_ERR (statt sie wie curl -f zu verschlucken)
+  local out code
+  out=$(curl -sS -m 30 -X "$1" -H "X-Plex-Token: $PLEX_TOKEN" -H 'Accept: application/json' \
+        -w $'\n%{http_code}' "http://127.0.0.1:$P_PLEX$2" 2>&1) || { PLEX_ERR=$out; return 1; }
+  code=${out##*$'\n'}; out=${out%$'\n'*}
+  [[ $code =~ ^2 ]] && return 0
+  PLEX_ERR="HTTP $code: $(tr -s '\n\t ' ' ' <<<"$out" | sed 's/<[^>]*>/ /g' | tr -s ' ' | cut -c1-200)"
+  return 1
+}
 plex_prefs() {  # Analysen aus, die ganze Dateien lesen würden (auf dem Usenet-Mount = komplettes Streamen)
   local kv n=0 skip=()
   for kv in GenerateBIFBehavior=never GenerateChapterThumbBehavior=never LoudnessAnalysisBehavior=never \
@@ -6913,10 +6922,14 @@ plex_lib() {  # titel typ agent scanner pfad...
   secs=$(plexc GET /library/sections) || { warn "  Plex-Bibliotheken nicht lesbar"; return 1; }
   key=$(jq -r --arg t "$title" --arg ty "$type" '.MediaContainer.Directory[]? | select(.title==$t and .type==$ty) | .key' <<<"$secs" | head -1)
   if [[ -z $key ]]; then
-    q="name=$(uenc "$title")&type=$type&agent=$(uenc "$agent")&scanner=$(uenc "$scanner")&language=$(uenc "$LANG_CODE")"
-    for p in "$@"; do q+="&location=$(uenc "$p")"; done
-    plexc POST "/library/sections?$q" >/dev/null && log "  Plex-Bibliothek $title → $*" \
-      || warn "  Plex-Bibliothek $title konnte nicht angelegt werden"
+    local loc="" lang
+    for p in "$@"; do loc+="&location=$(uenc "$p")"; done
+    # Plex' neue Agenten wollen die Sprache als de-DE; notfalls ohne Sprache (dann Server-Standard)
+    for lang in "${LANG_CODE}-${COUNTRY_CODE}" ""; do
+      q="name=$(uenc "$title")&type=$type&agent=$(uenc "$agent")&scanner=$(uenc "$scanner")${lang:+&language=$(uenc "$lang")}$loc"
+      if plex_try POST "/library/sections?$q"; then log "  Plex-Bibliothek $title → $*"; return 0; fi
+    done
+    warn "  Plex-Bibliothek $title konnte nicht angelegt werden – $PLEX_ERR"
     return 0
   fi
   cur=$(jq -r --arg k "$key" '.MediaContainer.Directory[] | select(.key==$k) | .Location[]?.path' <<<"$secs")
