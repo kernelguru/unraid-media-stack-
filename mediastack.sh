@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.18.0"
+SCRIPT_VERSION="4.19.0"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -112,6 +112,7 @@ COUNTRY_CODE="DE"
 CAT_MOVIES="movies"                  # Kategorien in InfiniDysk (SABnzbd-Tab)
 CAT_TV="tv"
 CAT_ADULT="adult"
+CAT_MUSIC="music"                    # Lidarr
 ADULT_LIB="Adult"
 # rclone-Mount nach InfiniDysk-Doku (Guide "Mount WebDAV with rclone")
 RCLONE_CACHE_SIZE="50G"              # --vfs-cache-max-size
@@ -162,6 +163,8 @@ IMG_AIOSTREAMS="ghcr.io/viren070/aiostreams:latest"
 IMG_TRAEFIK="traefik:v3"
 IMG_JOB="debian:stable-slim"            # führt Script-Läufe aus (nsenter)
 IMG_WHISPARR="ghcr.io/hotio/whisparr:v3"
+IMG_PLEX="lscr.io/linuxserver/plex:latest"
+IMG_LIDARR="lscr.io/linuxserver/lidarr:latest"
 
 # Ports
 P_INFINIDYSK=3000; P_PROWLARR=9696; P_RADARR=7878; P_DASHBOARD=8090
@@ -204,6 +207,11 @@ TPDB_TOKEN=""                        # ThePornDB-API-Token für „Whisparr entd
 DISCOVER_USER=""                     # eigener Login für „Whisparr entdecken“
 DISCOVER_PASS=""
 WHISPARR_SEARCH=false                # Such-Wrapper zwischen Whisparr und Prowlarr (bessere Suchbegriffe, Zuordnung)
+PLEX_ENABLED=false                   # Plex zusätzlich zu Emby/Jellyfin (Filme, Serien, Musik – ohne Adult)
+PLEX_CLAIM=""                        # einmalig: Claim-Token von https://plex.tv/claim (4 Min. gültig)
+LIDARR_ENABLED=false                 # Lidarr für Musik (InfiniDysk-Kategorie CAT_MUSIC, Ablage /data/media/music)
+SMB_SHARES=""                        # externe SMB-Freigaben – im Dashboard pflegen (JSON, Base64)
+SMB_HOST_DIR=""                      # Mount-Ordner auf dem Host (leer: /mnt/mediastack-smb, Unraid /mnt/remotes/mediastack-smb)
 PROXY_ENABLED=false                  # Traefik mit Wildcard-Zertifikat per DNS-01 (deSEC), nur LAN
 PROXY_DOMAIN=""                      # z. B. media.example.de -> seerr.media.example.de
 PROXY_IP=""                          # eigene LAN-IP für den Proxy (Unraid: Pflicht)
@@ -221,6 +229,8 @@ P_NZBHYDRA=5076
 P_NEWZNAB_PROXY=5077
 P_AIOSTREAMS=3100
 P_WHISPARR_SEARCH=5078
+P_LIDARR=8686
+P_PLEX=32400                         # Plex läuft im Host-Netz, Port fest
 
 # Benachrichtigungen per Gotify (leer = aus). Token: Gotify -> Apps -> Create Application
 GOTIFY_URL=""
@@ -301,7 +311,7 @@ SETTINGS_KEYS=(TZ LANG_CODE COUNTRY_CODE CAT_MOVIES CAT_TV MEDIASERVER_HOST_NET 
               RECYCLARR_ENABLED TRASH_PROFILES TRASH_ANY_GERMAN TRASH_GERMAN_ONLY 
               GERMAN_ONLY_MIN_SCORE SEERR_USE_TRASH_PROFILE SEERR_PROFILE RECYCLARR_SCHEDULE 
               RCLONE_CACHE_SIZE RCLONE_CACHE_MAX_AGE RCLONE_READ_AHEAD RCLONE_RC RC_USER RC_PASS 
-              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH THEME_MUSIC THEME_SERIES 
+              INFINIDYSK_ARR INFINIDYSK_AUTO_UPDATE NZBHYDRA_ENABLED NZBHYDRA_VERSION NEWZNAB_PROXY_ENABLED AIOSTREAMS_ENABLED TORBOX_API_KEY WHISPARR_DISCOVER TPDB_TOKEN DISCOVER_USER DISCOVER_PASS WHISPARR_SEARCH PLEX_ENABLED PLEX_CLAIM LIDARR_ENABLED SMB_SHARES THEME_MUSIC THEME_SERIES 
               THEME_MOVIES THEME_LOUDNESS THEME_VIDEOS THEME_VIDEOS_PER_NIGHT THEME_VIDEOS_WINDOW PROXY_ENABLED PROXY_DOMAIN PROXY_IP PROXY_NETWORK 
               PROXY_CHALLENGE PROXY_SUBDOMAINS PROXY_DNS_PROVIDER PROXY_DNS_CREDS PROXY_ACME_EMAIL PROXY_DNS_RESOLVERS PROXY_DNS_WAIT PROXY_DNS_RECORDS GOTIFY_URL 
               GOTIFY_TOKEN GOTIFY_PRIORITY GOTIFY_ARR WATCHDOG_ENABLED WATCHDOG_IGNORE P_DASHBOARD 
@@ -353,7 +363,34 @@ set_mediaserver_vars
 
 # Versteckter Schalter: bash mediastack.sh whisparr on|off
 WHISPARR_ENABLED=false; [[ -f $STATE_DIR/.whisparr ]] && WHISPARR_ENABLED=true
-CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy whisparr-search seerr jellyfin emby recyclarr whisparr sonarr radarr prowlarr rclone-nzbdav infinidysk)
+CONTAINERS=(mediastack-proxy dashboard mediastack-agent mediastack-backdrops mediastack-themes aiostreams nzbhydra2 newznab-proxy whisparr-search seerr plex jellyfin emby recyclarr lidarr whisparr sonarr radarr prowlarr mediastack-smb rclone-nzbdav infinidysk)
+
+# ---- Externe SMB-Freigaben ------------------------------------------------------
+# SMB_SHARES: JSON-Liste [{name,type(movies|tv|music),host,share,path,user,pass}], im Dashboard als Base64
+# gespeichert (passt so sicher in settings.env). Eingehängt werden sie vom Container mediastack-smb unter
+# $SMB_HOST_DIR/<name>; die Apps sehen $SMB_CT/<name> (Elternordner mit rslave gebunden).
+SMB_CT=/mnt/smb
+[[ -n $SMB_HOST_DIR ]] || { [[ $PLATFORM == unraid ]] && SMB_HOST_DIR=/mnt/remotes/mediastack-smb || SMB_HOST_DIR=/mnt/mediastack-smb; }
+smb_list() {  # gültige Freigaben als JSON (ungültige Einträge fallen still weg)
+  local v=${SMB_SHARES:-}
+  [[ -n $v ]] || { echo '[]'; return 0; }
+  [[ $v == \[* ]] || v=$(base64 -d <<<"$v" 2>/dev/null) || { echo '[]'; return 0; }
+  jq -c '[.[]? | select(type == "object")
+          | select((.name // "") | test("^[a-z0-9][a-z0-9-]{0,30}$"))
+          | select(.type == "movies" or .type == "tv" or .type == "music")
+          | select((.host // "") | test("^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"))
+          | select((.share // "") | test("^[A-Za-z0-9$][A-Za-z0-9 ._$-]{0,79}$"))
+          | select((.path // "") | test("^$|^[A-Za-z0-9 ._()&,+-]+(/[A-Za-z0-9 ._()&,+-]+)*$"))
+          | select((.path // "") | test("(^|/)\\.\\.(/|$)") | not)
+          | select((.user // "") | test("^[A-Za-z0-9._@-]{1,100}$"))
+          | select((.pass // "") | test("^[^[:cntrl:]]{1,200}$"))] | unique_by(.name)' <<<"$v" 2>/dev/null || echo '[]'
+}
+smb_active() { [[ $(smb_list | jq length) -gt 0 ]]; }
+smb_paths() { smb_list | jq -r --arg t "$1" --arg c "$SMB_CT" '.[] | select(.type == $t) | "\($c)/\(.name)"'; }
+smb_bind() { smb_active && printf '%s\n' -v "$SMB_HOST_DIR:$SMB_CT:rslave"; return 0; }   # für Mediaserver
+music_local() { [[ $LIDARR_ENABLED == true || -d $DATA/media/music ]]; }
+managed_ct() { [[ $(docker inspect -f '{{index .Config.Labels "mediastack.hash"}}' "$1" 2>/dev/null) =~ ^[0-9a-f]{12}$ ]]; }
+uenc() { jq -rn --arg s "$1" '$s | @uri'; }
 
 # ------------------------------- Hilfsfunktionen -----------------------------
 c_g=$'\e[32m'; c_y=$'\e[33m'; c_r=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -699,6 +736,8 @@ dash_checks() {
   printf '%s\n' "Seerr|$P_SEERR|/" "$MS_LABEL|$P_JELLYFIN|$MS_PING" "Radarr|$P_RADARR|/ping" \
     "Sonarr|$P_SONARR|/ping" "Prowlarr|$P_PROWLARR|/ping" "InfiniDysk|$P_INFINIDYSK|/"
   [[ $WHISPARR_ENABLED == true ]] && echo "Whisparr|$P_WHISPARR|/ping"
+  [[ $LIDARR_ENABLED == true ]] && echo "Lidarr|$P_LIDARR|/ping"
+  [[ $PLEX_ENABLED == true ]] && echo "Plex|$P_PLEX|/identity"
   [[ $NZBHYDRA_ENABLED == true ]] && echo "NZBHydra2|$P_NZBHYDRA|/"
   [[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "Newznab-Proxy|$P_NEWZNAB_PROXY|/ping"
   [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]] && echo "Whisparr-Suche|$P_WHISPARR_SEARCH|/ping"
@@ -1295,7 +1334,62 @@ def settings_read(path=SETTINGS):
     return d
 
 
+SHARE_RE = {
+    "name": r"^[a-z0-9][a-z0-9-]{0,30}$",
+    "host": r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
+    "share": r"^[A-Za-z0-9$][A-Za-z0-9 ._$-]{0,79}$",
+    "path": r"^$|^[A-Za-z0-9 ._()&,+-]+(/[A-Za-z0-9 ._()&,+-]+)*$",
+    "user": r"^[A-Za-z0-9._@-]{1,100}$",
+}
+SHARE_TYPES = ("movies", "tv", "music")
+
+
+def shares_decode(v):
+    try:
+        d = json.loads(v) if str(v).lstrip().startswith("[") else json.loads(base64.b64decode(v or "W10=").decode())
+    except (ValueError, TypeError):
+        return []
+    return [x for x in d if isinstance(x, dict) and x.get("name")] if isinstance(d, list) else []
+
+
+def shares_merge(new, old_encoded):
+    """Neue Liste aus dem Webinterface prüfen; leeres Passwort = bisheriges behalten. -> Base64-JSON"""
+    if not isinstance(new, list) or len(new) > 20:
+        raise ValueError("höchstens 20 Freigaben")
+    old = {x["name"]: x for x in shares_decode(old_encoded)}
+    out, seen = [], set()
+    for x in new:
+        if not isinstance(x, dict):
+            raise ValueError("ungültiger Eintrag")
+        e = {k: str(x.get(k) or "").strip() for k in ("name", "type", "host", "share", "path", "user")}
+        e["path"] = e["path"].strip("/")
+        nm = e["name"] or "?"
+        for k, rx in SHARE_RE.items():
+            if not re.match(rx, e[k]):
+                raise ValueError(f"{nm}: {k} ungültig")
+        if any(part == ".." for part in e["path"].split("/")):
+            raise ValueError(f"{nm}: Pfad ungültig")
+        if e["type"] not in SHARE_TYPES:
+            raise ValueError(f"{nm}: Medientyp ungültig")
+        if e["name"] in seen:
+            raise ValueError(f"Name {nm} doppelt")
+        seen.add(e["name"])
+        pw = str(x.get("pass") or "")
+        if not pw:
+            pw = old.get(e["name"], {}).get("pass", "")
+        if not pw:
+            raise ValueError(f"{nm}: Passwort fehlt")
+        if len(pw) > 200 or re.search(r"[\x00-\x1f\x7f]", pw):
+            raise ValueError(f"{nm}: Passwort ungültig")
+        e["pass"] = pw
+        out.append(e)
+    return base64.b64encode(json.dumps(out, separators=(",", ":")).encode()).decode()
+
+
 def masked(f, v):
+    if f["type"] == "shares":
+        return [{k: x.get(k, "") for k in ("name", "type", "host", "share", "path", "user")} | {"pass_set": bool(x.get("pass"))}
+                for x in shares_decode(v)]
     if f["type"] == "secret":
         return {"set": bool(v)}
     if f["type"] in ("kv", "creds"):
@@ -1376,6 +1470,12 @@ def settings_save(values):
                 continue
             return 400, {"error": f"{fields[k]['label']} ist in mediastack.conf festgelegt"}, None
         f = fields[k]
+        if f["type"] == "shares":                       # Liste mit Passwörtern: eigene Prüfung/Zusammenführung
+            try:
+                saved[k] = shares_merge(v, saved.get(k, ""))
+            except ValueError as e:
+                return 400, {"error": f"{f['label']}: {e}"}, None
+            continue
         if f["type"] in SECRET_TYPES and str(v).strip() == "":
             continue                                   # leer = unverändert
         try:
@@ -1999,6 +2099,22 @@ PYAGENT
   "effect": "Mediaserver wird neu angelegt"
  },
  {
+  "key": "PLEX_ENABLED",
+  "group": "Mediaserver",
+  "label": "Plex zusätzlich",
+  "type": "bool",
+  "help": "Plex neben Emby/Jellyfin mit Filme, Serien, Musik (ohne Adult). Analysen, die ganze Dateien lesen, werden abgeschaltet.",
+  "effect": "Plex-Container + Bibliotheken"
+ },
+ {
+  "key": "PLEX_CLAIM",
+  "group": "Mediaserver",
+  "label": "… Plex Claim-Token",
+  "type": "secret",
+  "help": "nur für die erste Anmeldung: plex.tv/claim – 4 Minuten gültig, also direkt vor dem Speichern holen",
+  "effect": "Plex wird angemeldet"
+ },
+ {
   "key": "JELLYFIN_HWACCEL",
   "group": "Mediaserver",
   "label": "Hardware-Beschleunigung",
@@ -2215,6 +2331,22 @@ PYAGENT
   "label": "… Login Passwort",
   "type": "secret",
   "effect": "Dashboard wird neu geschrieben"
+ },
+ {
+  "key": "LIDARR_ENABLED",
+  "group": "Add-ons",
+  "label": "Lidarr (Musik)",
+  "type": "bool",
+  "help": "Musik über InfiniDysk (Kategorie „music“), Ablage in /data/media/music, Bibliothek „Musik“ in den Mediaservern",
+  "effect": "Lidarr-Container, Prowlarr, Bibliotheken"
+ },
+ {
+  "key": "SMB_SHARES",
+  "group": "SMB-Freigaben",
+  "label": "Freigaben",
+  "type": "shares",
+  "help": "Externe SMB-Freigaben (nur lesend). Jede wird je Medientyp in Emby/Jellyfin und Plex eingetragen. Passwort leer = unverändert.",
+  "effect": "Freigaben werden eingehängt, Bibliotheken angepasst"
  },
  {
   "key": "WHISPARR_SEARCH",
@@ -2609,10 +2741,13 @@ PROVIDERS
       local -n _arr=$_k; _v=$(IFS='|'; echo "${_arr[*]}"); unset -n _arr
     else _v=${!_k:-}; fi
     case $_k in
-      DESEC_TOKEN|GOTIFY_TOKEN|RC_PASS|GITHUB_TOKEN|TORBOX_API_KEY|TPDB_TOKEN|DISCOVER_PASS)
+      DESEC_TOKEN|GOTIFY_TOKEN|RC_PASS|GITHUB_TOKEN|TORBOX_API_KEY|TPDB_TOKEN|DISCOVER_PASS|PLEX_CLAIM)
         _vals=$(jq --arg k "$_k" --argjson s "$([[ -n $_v ]] && echo true || echo false)" '.[$k] = {set: $s}' <<<"$_vals") ;;
       PROXY_DNS_CREDS)
         _vals=$(jq --arg k "$_k" --arg v "$_v" '.[$k] = {set: ($v != ""), keys: [$v | split(";")[] | select(. != "") | split("=")[0]]}' <<<"$_vals") ;;
+      SMB_SHARES)
+        _vals=$(jq --arg k "$_k" --argjson s "$(smb_list)" '.[$k] = [$s[] | {name, type, host, share, path: (.path // ""),
+                  user: (.user // ""), pass_set: ((.pass // "") != "")}]' <<<"$_vals") ;;
       *) _vals=$(jq --arg k "$_k" --arg v "$_v" '.[$k] = $v' <<<"$_vals") ;;
     esac
   done
@@ -3081,6 +3216,7 @@ watchdog_apps() {
     case $name in
       Seerr) c=seerr ;; Radarr) c=radarr ;; Sonarr) c=sonarr ;; Prowlarr) c=prowlarr ;;
       InfiniDysk) c=infinidysk ;; Whisparr) c=whisparr ;; NZBHydra2) c=nzbhydra2 ;; Newznab-Proxy) c=newznab-proxy ;; AIOStreams) c=aiostreams ;;
+      Lidarr) c=lidarr ;; Plex) c=plex ;; Whisparr-Suche) c=whisparr-search ;;
       "$MS_LABEL") c=$MS_CT ;; *) continue ;;
     esac
     HURL[$c]="http://${host:-127.0.0.1}:$port$path"
@@ -3121,7 +3257,7 @@ watchdog_apps() {
 
   # Health-Meldungen von Radarr/Sonarr/Prowlarr(/Whisparr)
   WD_JSON=$(jq '.health = {}' <<<"$WD_JSON")
-  for e in "radarr|$P_RADARR|v3" "sonarr|$P_SONARR|v3" "prowlarr|$P_PROWLARR|v1" "whisparr|$P_WHISPARR|v3"; do
+  for e in "radarr|$P_RADARR|v3" "sonarr|$P_SONARR|v3" "prowlarr|$P_PROWLARR|v1" "whisparr|$P_WHISPARR|v3" "lidarr|$P_LIDARR|v1"; do
     IFS='|' read -r c port ver <<<"$e"
     exists "$c" || continue
     key=$(grep -oP '(?<=<ApiKey>)[^<]+' "$APPDATA/$c/config.xml" 2>/dev/null) || continue
@@ -3130,6 +3266,13 @@ watchdog_apps() {
     WD_JSON=$(jq --arg c "$c" --argjson h "$health" \
       '.health[$c] = [$h[] | {type, source, message}]' <<<"$WD_JSON")
   done
+  # SMB-Freigaben: Status aus dem Container (alle 30 s geschrieben)
+  if exists mediastack-smb && [[ -s $STATE_DIR/smb/status.json ]]; then
+    WD_JSON=$(jq --slurpfile st "$STATE_DIR/smb/status.json" '
+      [($st[0] // {}) | to_entries[] | select(.value != "ok")
+        | {type: "error", source: .key, message: "SMB-Freigabe \(.key) nicht erreichbar: \(.value)"}] as $bad
+      | if ($bad | length) > 0 then .health.smb = $bad else . end' <<<"$WD_JSON" 2>/dev/null || echo "$WD_JSON")
+  fi
   WD_JSON=$(jq '.t = now' <<<"$WD_JSON")
   # Health-Fehler (type error) nur bei Änderung melden
   local now_err prev_err m
@@ -3536,6 +3679,17 @@ DISCHTML
        "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   else
     rm -rf "$DASH_DIR/discover"
+  fi
+  if [[ $LIDARR_ENABLED == true ]]; then
+    local lkey; lkey=$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$APPDATA/lidarr/config.xml" 2>/dev/null)
+    jq --arg u "http://$SERVER_IP:$P_LIDARR/" --arg i "$ICON/lidarr.png" --arg k "$lkey" \
+       '.apps += [{name:"Lidarr", desc:"Musik", url:$u, ping:($u + "ping"), icon:$i, key:$k}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
+  fi
+  if [[ $PLEX_ENABLED == true ]]; then
+    jq --arg u "http://$SERVER_IP:$P_PLEX/web" --arg p "http://$SERVER_IP:$P_PLEX/identity" --arg i "$ICON/plex.png" \
+       '.apps += [{name:"Plex", desc:"Mediaserver (zusätzlich)", url:$u, ping:$p, icon:$i}]' \
+       "$DASH_DIR/apps.json" > "$DASH_DIR/apps.json.tmp" && mv -f "$DASH_DIR/apps.json.tmp" "$DASH_DIR/apps.json"
   fi
   if [[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]]; then
     jq --arg u "http://$SERVER_IP:$P_WHISPARR_SEARCH/" --arg i "$ICON/whisparr.png" \
@@ -4211,6 +4365,11 @@ function fieldValue(fd) {
     return [...f.querySelectorAll('input[data-cred]')].filter(i => typedVal(i)).map(i => `${i.dataset.cred}=${typedVal(i)}`).join(';');
   }
   if (fd.type === 'zone') return f.elements.__zone.value.trim().toLowerCase();
+  if (fd.type === 'shares') return [...f.querySelectorAll('tr[data-share]')].map(r => {
+    const g = n => r.querySelector(`[data-f="${n}"]`);
+    return { name: g('name').value.trim().toLowerCase(), type: g('type').value, host: g('host').value.trim(),
+             share: g('share').value.trim(), path: g('path').value.trim().replace(/^\/+|\/+$/g, ''),
+             user: g('user').value.trim(), pass: typedVal(g('pass')) }; });
   if (fd.type === 'subdomains') return [...f.querySelectorAll('tr[data-svc]')].map(r => {
     const on = r.querySelector('input[type=checkbox]').checked, sub = r.querySelector('input[type=text]').value.trim().toLowerCase() || '@';
     return `${r.dataset.svc}=${on ? sub : '-'}`; }).join(';');
@@ -4229,6 +4388,10 @@ function changed(fd) {
   const nv = fieldValue(fd), ov = original(fd);
   if (fd.type === 'secret' || fd.type === 'kv' || fd.type === 'creds') return nv !== '';
   if (fd.type === 'subdomains') return nv !== subsString(ov || '');
+  if (fd.type === 'shares') {
+    const strip = a => JSON.stringify((a || []).map(x => [x.name, x.type, x.host, x.share, x.path || '', x.user || '']));
+    return strip(nv) !== strip(ov) || nv.some(x => x.pass);
+  }
   return JSON.stringify(nv) !== JSON.stringify(fd.type === 'bool' ? String(ov) : (ov ?? ''));
 }
 function markChanges() {
@@ -4326,6 +4489,36 @@ function updateSubPreview() {
     r.lastChild.textContent = on ? 'https://' + (sub === '@' ? dom : `${sub}.${dom}`) : 'aus';
   });
 }
+// --- SMB-Freigaben: Liste mit Name, Typ, Server, Freigabe, Unterordner, Benutzer, Passwort ---
+const SHARE_TYPES = { movies: 'Filme', tv: 'Serien', music: 'Musik' };
+function shareRow(x, locked) {
+  const tr = document.createElement('tr'); tr.dataset.share = '1';
+  const cell = el => { const td = document.createElement('td'); td.appendChild(el); tr.appendChild(td); return el; };
+  const inp = (f, val, ph, w) => { const i = document.createElement('input'); i.type = 'text'; i.dataset.f = f; i.value = val || '';
+    i.placeholder = ph; i.disabled = locked; i.autocapitalize = 'none'; i.spellcheck = false; i.style.width = w; i.oninput = markChanges; return cell(i); };
+  inp('name', x.name, 'nas-filme', '8em');
+  const sel = document.createElement('select'); sel.dataset.f = 'type'; sel.disabled = locked; sel.onchange = markChanges;
+  Object.entries(SHARE_TYPES).forEach(([k, l]) => { const o = document.createElement('option'); o.value = k; o.textContent = l; sel.appendChild(o); });
+  sel.value = x.type || 'movies'; cell(sel);
+  inp('host', x.host, '192.168.1.10', '9em'); inp('share', x.share, 'Filme', '7em'); inp('path', x.path, '(optional) Unterordner', '9em');
+  inp('user', x.user, 'Benutzer', '7em');
+  const pw = document.createElement('input'); pw.type = 'password'; pw.dataset.f = 'pass'; pw.disabled = locked; pw.style.width = '8em';
+  pw.placeholder = x.pass_set ? '•••• gesetzt' : 'Passwort'; guardSecret(pw); pw.oninput = markChanges; cell(pw);
+  const del = document.createElement('button'); del.type = 'button'; del.textContent = '✕'; del.title = 'Freigabe entfernen'; del.disabled = locked;
+  del.onclick = () => { tr.remove(); markChanges(); }; cell(del);
+  return tr;
+}
+function renderShares(fd, v, locked) {
+  const w = document.createElement('div'); w.style.overflowX = 'auto';
+  const t = document.createElement('table'); t.className = 'subs'; t.id = 'sharetab';
+  const hr = document.createElement('tr');
+  ['Name', 'Typ', 'Server', 'Freigabe', 'Unterordner', 'Benutzer', 'Passwort', ''].forEach(h => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
+  t.appendChild(hr);
+  (Array.isArray(v) ? v : []).forEach(x => t.appendChild(shareRow(x, locked)));
+  const add = document.createElement('button'); add.type = 'button'; add.textContent = '+ Freigabe'; add.disabled = locked;
+  add.onclick = () => { t.appendChild(shareRow({}, locked)); markChanges(); };
+  w.appendChild(t); w.appendChild(add); return w;
+}
 function providerHint() {}
 function renderSettings() {
   const f = $('sform'); f.textContent = '';
@@ -4346,6 +4539,7 @@ function renderSettings() {
     else if (fd.type === 'creds') { inp = renderCreds(fd, v, locked); }
     else if (fd.type === 'zone') { inp = renderZone(fd, v, locked); }
     else if (fd.type === 'subdomains') { inp = renderSubs(fd, v, locked); }
+    else if (fd.type === 'shares') { inp = renderShares(fd, v, locked); }
     else if (fd.type === 'multi') { inp = document.createElement('div'); inp.className = 'multi';
       const sel = (v || '').split('|');
       fd.options.forEach(o => { const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox';
@@ -4358,7 +4552,7 @@ function renderSettings() {
       inp.type = fd.type === 'secret' ? 'password' : (fd.type === 'int' || fd.type === 'port') ? 'number' : 'text';
       if (fd.type === 'secret') { inp.placeholder = v && v.set ? '•••••• (gesetzt)' : 'nicht gesetzt'; guardSecret(inp); }
       else { inp.value = v ?? ''; inp.autocapitalize = 'none'; inp.spellcheck = false; } }
-    if (!['multi', 'provider', 'creds', 'zone', 'subdomains'].includes(fd.type)) { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
+    if (!['multi', 'provider', 'creds', 'zone', 'subdomains', 'shares'].includes(fd.type)) { inp.name = fd.key; inp.disabled = locked; inp.oninput = inp.onchange = () => { markChanges(); if (fd.key === 'PROXY_DNS_PROVIDER') providerHint(); }; }
     lab.appendChild(inp);
     const help = document.createElement('span'); help.className = 'help';
     help.textContent = [fd.help, fd.effect ? '→ ' + fd.effect : ''].filter(Boolean).join('  ');
@@ -4382,7 +4576,9 @@ async function saveSettings() {
     if (SMETA.locked.includes(fd.key) || !changed(fd)) return;
     values[fd.key] = fieldValue(fd);
     const show = v => Array.isArray(v) ? v.join(', ') || '–' : (v === '' || v == null ? '–' : v);
+    const names = a => (a || []).map(x => x.name || '?').join(', ') || 'keine';
     lines.push(`• ${fd.label}: ` + (fd.type === 'secret' || fd.type === 'kv' ? 'neu gesetzt'
+               : fd.type === 'shares' ? `${names(original(fd))} → ${names(values[fd.key])}`
                : `${show(original(fd))} → ${show(values[fd.key])}`) + (fd.effect ? `\n    (${fd.effect})` : ''));
     if (fd.warn) warns.push('⚠ ' + fd.warn);
   });
@@ -4791,8 +4987,10 @@ nd_start2() {
   local vol=(-v "$APPDATA/infinidysk-2:/config") cats
   # Admin-Konto nur, wenn noch keins existiert (Neuinstallation); mind. 8 Zeichen
   (( ${#ADMIN_PASS} >= 8 )) && env+=(-e "INFINIDYSK_ADMIN_USERNAME=$ADMIN_USER" -e "INFINIDYSK_ADMIN_PASSWORD=$ADMIN_PASS")
-  cats=$(jq -nc --arg m "$CAT_MOVIES" --arg t "$CAT_TV" --arg a "$CAT_ADULT" --argjson w "$([[ $WHISPARR_ENABLED == true ]] && echo true || echo false)" \
-         '[$m, $t] + (if $w then [$a] else [] end) | unique')
+  cats=$(jq -nc --arg m "$CAT_MOVIES" --arg t "$CAT_TV" --arg a "$CAT_ADULT" --arg mu "$CAT_MUSIC" \
+         --argjson w "$([[ $WHISPARR_ENABLED == true ]] && echo true || echo false)" \
+         --argjson l "$([[ $LIDARR_ENABLED == true ]] && echo true || echo false)" \
+         '[$m, $t] + (if $w then [$a] else [] end) + (if $l then [$mu] else [] end) | unique')
   env+=(-e "INFINIDYSK__SAB__CATEGORIES=$cats")
   if [[ $INFINIDYSK_ARR == true ]]; then
     env+=(-e "INFINIDYSK__ARR_INSTANCES=$(jq -nc --arg ra "http://$SERVER_IP:$P_RADARR" --arg rk "$KEY_RADARR" \
@@ -5091,7 +5289,7 @@ nd_verify() {
   for i in $(seq 1 40); do host_healthy && break; sleep 3; done
   host_healthy || { ND_FAIL="Mount $MOUNT_HOST auf dem Host nicht sichtbar (/dev/fuse im Container verfügbar?)"; return 1; }
   log "  Mount auf dem Host ok"
-  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops); do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops) $(exists plex && echo plex) $(exists lidarr && echo lidarr); do
     exists "$c" && running "$c" || continue
     timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>/dev/null | grep -q completed-symlinks && continue
     docker restart "$c" >/dev/null; sleep 8
@@ -5327,7 +5525,7 @@ check_chain() {
     FIX=fix_mount; FIX_DESC="Mount aufräumen, rclone + Radarr/Sonarr/Jellyfin neu starten"; return 1; fi
   ok "Mount auf dem Host ($MOUNT_HOST)"
 
-  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops); do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops) $(exists plex && echo plex) $(exists lidarr && echo lidarr); do
     exists "$c" && running "$c" || continue
     out=$(timeout 15 docker exec "$c" ls -A "$MOUNT_CT" 2>&1 || true)
     if has_content "$out"; then ok "Mount in $c"; else bad "Mount in $c leer"; broken+=("$c"); fi
@@ -5359,7 +5557,7 @@ fix_propagation() {
   docker start rclone-nzbdav >/dev/null || return 1
   wait_ct_mount || { dmsg "    rclone hat nicht gemountet – docker logs rclone-nzbdav"; return 1; }
   sleep 2
-  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops)
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops) $(exists plex && echo plex) $(exists lidarr && echo lidarr)
 }
 # Plugin-Modus: Mount neu aufbauen, dann Apps neu starten
 fix_host_mount() {
@@ -5367,7 +5565,7 @@ fix_host_mount() {
   prep_mount
   host_mount || { dmsg "    rclone-Mount fehlgeschlagen – Log: $STATE_DIR/rclone.log"; return 1; }
   sleep 2
-  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops)
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops) $(exists plex && echo plex) $(exists lidarr && echo lidarr)
 }
 # 2.x: Mount gehört zu InfiniDysk -> neu starten, warten, Apps neu starten
 fix_nd_mount() {
@@ -5375,7 +5573,7 @@ fix_nd_mount() {
   docker restart infinidysk >/dev/null || return 1
   for i in $(seq 1 40); do host_healthy && break; sleep 3; done
   host_healthy || { dmsg "    InfiniDysk hat nicht gemountet – docker logs infinidysk"; return 1; }
-  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops)
+  fix_restart_apps radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops) $(exists plex && echo plex) $(exists lidarr && echo lidarr)
 }
 fix_mount() { if nd_fuse; then fix_nd_mount; elif host_mode; then fix_host_mount; else fix_propagation; fi; }
 write_conf() { if [[ $RCLONE_MODE == plugin ]]; then write_plugin_remote; else write_rclone_conf; fi; }
@@ -5721,6 +5919,8 @@ if (( PULL )); then
       IMG_INFINIDYSK2) [[ $(nd_ver) == 2 && $INFINIDYSK_AUTO_UPDATE == true ]] || continue ;;
       IMG_EMBY)      [[ $MS_CT == emby ]] || continue ;;
       IMG_WHISPARR)  [[ $WHISPARR_ENABLED == true ]] || continue ;;
+      IMG_PLEX)      [[ $PLEX_ENABLED == true ]] || continue ;;
+      IMG_LIDARR)    [[ $LIDARR_ENABLED == true ]] || continue ;;
       IMG_RECYCLARR) [[ $RECYCLARR_ENABLED == true ]] || continue ;;
       IMG_DASHBOARD|IMG_JOB) [[ $DASHBOARD_ENABLED == true ]] || continue ;;
       IMG_AGENT) [[ $DASHBOARD_ENABLED == true || $THEME_MUSIC == true || $THEME_VIDEOS == true || $NZBHYDRA_ENABLED == true || $NEWZNAB_PROXY_ENABLED == true || $WHISPARR_SEARCH == true ]] || continue ;;
@@ -5760,12 +5960,83 @@ if [[ $WHISPARR_ENABLED == true ]]; then
   mkdir -p "$DATA/media/adult" "$APPDATA/whisparr"
   chown "$PUID:$PGID" "$DATA/media/adult"; chown -R "$PUID:$PGID" "$APPDATA/whisparr"
 fi
+if [[ $LIDARR_ENABLED == true ]]; then
+  mkdir -p "$DATA/media/music" "$APPDATA/lidarr"
+  chown "$PUID:$PGID" "$DATA/media/music"; chown -R "$PUID:$PGID" "$APPDATA/lidarr"
+fi
+if [[ $PLEX_ENABLED == true ]]; then
+  mkdir -p "$APPDATA/plex"; chown "$PUID:$PGID" "$APPDATA/plex"
+fi
 
 # ------------------------------- 2. Mount-Propagation ------------------------
 # Damit der rclone-Mount aus dem Container auf dem Host und in den anderen
 # Containern sichtbar wird, muss der Mountpunkt "shared" sein.
 prep_mount
 [[ $PLATFORM == unraid ]] && install_boot_hooks
+
+# ------------------------------- 2b. SMB-Freigaben ---------------------------
+# Eigener rclone-Container, der jede Freigabe unter $SMB_HOST_DIR/<name> einhängt (nur lesend) und
+# alle 30 s prüft. Kein Kernel-CIFS: geht so auch in einem unprivilegierten LXC (FUSE reicht).
+smb_prep_dir() {  # Unraid: Ordner "shared" machen (Debian/Ubuntu: / ist schon shared)
+  mkdir -p "$SMB_HOST_DIR"
+  [[ $PLATFORM == unraid ]] || return 0
+  if ! mountpoint -q "$SMB_HOST_DIR" \
+     || ! findmnt -no PROPAGATION --target "$SMB_HOST_DIR" 2>/dev/null | head -1 | grep -q shared; then
+    mountpoint -q "$SMB_HOST_DIR" || mount --bind "$SMB_HOST_DIR" "$SMB_HOST_DIR"
+    mount --make-shared "$SMB_HOST_DIR"
+  fi
+}
+smb_start() {
+  local d="$STATE_DIR/smb" list sig row name host share path user ob conf="" mounts="" i st
+  list=$(smb_list)
+  if [[ $(jq length <<<"$list") -eq 0 ]]; then
+    if exists mediastack-smb && managed_ct mediastack-smb; then
+      remove_ct mediastack-smb; log "SMB-Freigaben: keine mehr eingetragen – Container entfernt"
+    fi
+    rm -f "$d/rclone.conf" "$d/mounts" "$d/status.json" "$d/sig"
+    return 0
+  fi
+  log "SMB-Freigaben: $(jq -r '[.[].name] | join(", ")' <<<"$list")"
+  mkdir -p "$d/log"; chmod 700 "$d"
+  smb_prep_dir
+  if [[ -f $SCRIPT_DIR/smb/smb-mount.sh ]]; then cp -f "$SCRIPT_DIR/smb/smb-mount.sh" "$d/smb-mount.sh.new"
+  else gh_fetch smb/smb-mount.sh "$d/smb-mount.sh.new" || true; fi
+  if grep -q 'rclone mount' "$d/smb-mount.sh.new" 2>/dev/null; then mv -f "$d/smb-mount.sh.new" "$d/smb-mount.sh"
+  else rm -f "$d/smb-mount.sh.new"; fi
+  [[ -f $d/smb-mount.sh ]] || { warn "  smb-mount.sh konnte nicht geladen werden"; return 1; }
+  sig=$(printf '%s' "$list" | md5sum | cut -c1-12)
+  if [[ $(cat "$d/sig" 2>/dev/null) != "$sig" || ! -s $d/rclone.conf ]]; then
+    while IFS= read -r row; do
+      name=$(jq -r .name <<<"$row"); host=$(jq -r .host <<<"$row"); share=$(jq -r .share <<<"$row")
+      path=$(jq -r '.path // ""' <<<"$row"); user=$(jq -r .user <<<"$row")
+      # Passwort nur über stdin an rclone (nie in der Befehlszeile)
+      ob=$(jq -j .pass <<<"$row" | docker run --rm -i --entrypoint rclone "$IMG_RCLONE" obscure - 2>/dev/null) || ob=""
+      [[ -n $ob ]] || { warn "  $name: Passwort konnte nicht verschlüsselt werden – übersprungen"; continue; }
+      conf+="[smb-$name]"$'\n'"type = smb"$'\n'"host = $host"$'\n'"user = $user"$'\n'"pass = $ob"$'\n\n'
+      mounts+="$name"$'\t'"smb-$name:$share${path:+/$path}"$'\n'
+    done < <(jq -c '.[]' <<<"$list")
+    ( umask 077
+      printf '%s' "$conf" > "$d/rclone.conf.tmp" && mv -f "$d/rclone.conf.tmp" "$d/rclone.conf"
+      printf '%s' "$mounts" > "$d/mounts.tmp" && mv -f "$d/mounts.tmp" "$d/mounts" )
+    echo "$sig" > "$d/sig"; rm -f "$d/status.json"
+  fi
+  run_ct mediastack-smb "" "$ICON/rclone.png" -- \
+    --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+    -e "PUID=$PUID" -e "PGID=$PGID" -e "SMB_SIG=$sig-$(md5sum < "$d/smb-mount.sh" | cut -c1-8)" \
+    -v "$d:/config" -v "$SMB_HOST_DIR:$SMB_CT:rshared" \
+    --entrypoint sh "$IMG_RCLONE" /config/smb-mount.sh
+  for i in $(seq 1 20); do
+    jq -e --argjson l "$list" '([$l[].name] - keys) == []' "$d/status.json" >/dev/null 2>&1 && break
+    sleep 3
+  done
+  while IFS=$'\t' read -r name st; do
+    [[ -n $name ]] || continue
+    if [[ $st == ok ]]; then log "  $name → $SMB_CT/$name"; else warn "  $name: $st"; fi
+  done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$d/status.json" 2>/dev/null)
+  return 0
+}
+smb_start || warn "SMB-Freigaben konnten nicht eingehängt werden"
+mapfile -t SMB_BIND < <(smb_bind)
 
 # ------------------------------- 3. *arr API-Keys vorbelegen -----------------
 seed_arr() {  # name port -> setzt Variable KEY_<NAME>
@@ -5797,6 +6068,7 @@ seed_arr prowlarr $P_PROWLARR
 seed_arr radarr   $P_RADARR
 seed_arr sonarr   $P_SONARR
 [[ $WHISPARR_ENABLED == true ]] && seed_arr whisparr $P_WHISPARR
+[[ $LIDARR_ENABLED == true ]] && seed_arr lidarr $P_LIDARR
 
 LSIO_ENV=(-e PUID="$PUID" -e PGID="$PGID" -e UMASK="$UMASK")
 
@@ -6009,7 +6281,7 @@ fi   # nd_fuse / RCLONE_MODE
 
 # Container, die vor der Korrektur liefen, sehen den Mount erst nach Neustart
 if (( MOUNT_FIXED )); then
-  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops); do
+  for c in radarr sonarr "$MS_CT" $([[ $WHISPARR_ENABLED == true ]] && echo whisparr) $(exists mediastack-backdrops && echo mediastack-backdrops) $(exists plex && echo plex) $(exists lidarr && echo lidarr); do
     exists "$c" && docker restart "$c" >/dev/null && log "$c neu gestartet (Mount)"
   done
 fi
@@ -6036,6 +6308,17 @@ if [[ $WHISPARR_ENABLED == true ]]; then
     -v "$DATA:/data" \
     -v "$MOUNT_HOST:$MOUNT_CT:rslave" \
     "$IMG_WHISPARR"
+fi
+
+if [[ $LIDARR_ENABLED == true ]]; then
+  run_ct lidarr "$P_LIDARR" "$ICON/lidarr.png" -- \
+    "${LSIO_ENV[@]}" -p "$P_LIDARR:$P_LIDARR" \
+    -v "$APPDATA/lidarr:/config" \
+    -v "$DATA:/data" \
+    -v "$MOUNT_HOST:$MOUNT_CT:rslave" \
+    "$IMG_LIDARR"
+elif exists lidarr && managed_ct lidarr; then
+  remove_ct lidarr && log "lidarr entfernt (Daten bleiben in $APPDATA/lidarr)"
 fi
 
 detect_hwaccel
@@ -6066,7 +6349,26 @@ run_ct "$MS_CT" $P_JELLYFIN "$ICON/$MS_CT.png" -- \
   -v "$APPDATA/$MS_CT:/config" \
   -v "$DATA/media:/data/media" \
   -v "$MOUNT_HOST:$MOUNT_CT:rslave" \
+  "${SMB_BIND[@]}" \
   "$MS_IMG"
+
+# Plex zusätzlich (Host-Netz, Port 32400). Der Claim-Token wird nur gebraucht, bis Plex angemeldet ist.
+PLEX_PREFS="$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml"
+plex_token() { grep -o 'PlexOnlineToken="[^"]*"' "$PLEX_PREFS" 2>/dev/null | head -1 | cut -d'"' -f2; }
+if [[ $PLEX_ENABLED == true ]]; then
+  _plex_env=(-e VERSION=docker)
+  [[ -z $(plex_token) && -n ${PLEX_CLAIM:-} ]] && _plex_env+=(-e "PLEX_CLAIM=$PLEX_CLAIM")
+  _plex_dev=(); [[ -e /dev/dri ]] && _plex_dev=(--device /dev/dri)
+  run_ct plex "$P_PLEX" "$ICON/plex.png" -- \
+    "${LSIO_ENV[@]}" "${_plex_env[@]}" "${_plex_dev[@]}" --network host \
+    -v "$APPDATA/plex:/config" \
+    -v "$DATA/media:/data/media" \
+    -v "$MOUNT_HOST:$MOUNT_CT:rslave" \
+    "${SMB_BIND[@]}" \
+    "$IMG_PLEX"
+elif exists plex && managed_ct plex; then
+  remove_ct plex && log "plex entfernt (Daten bleiben in $APPDATA/plex)"
+fi
 
 run_ct seerr $P_SEERR "$ICON/seerr.png" -- \
   --init -e LOG_LEVEL=info -p $P_SEERR:5055 \
@@ -6078,6 +6380,8 @@ SE="http://$SERVER_IP:$P_SEERR"
 wait_http "$PR/ping"; wait_http "$RA/ping"; wait_http "$SO/ping"
 WH="http://$SERVER_IP:$P_WHISPARR"
 [[ $WHISPARR_ENABLED == true ]] && wait_http "$WH/ping"
+LI="http://$SERVER_IP:$P_LIDARR"
+[[ $LIDARR_ENABLED == true ]] && wait_http "$LI/ping"
 
 # ------------------------------- 7. *arr konfigurieren -----------------------
 # Eintrag aus Schema anlegen, falls Name noch nicht existiert
@@ -6157,10 +6461,34 @@ if [[ $WHISPARR_ENABLED == true ]]; then
   warn "  In InfiniDysk (SABnzbd-Tab) die Kategorie „$CAT_ADULT“ ergänzen, falls noch nicht geschehen."
 fi
 
+if [[ $LIDARR_ENABLED == true ]]; then
+  K=$KEY_LIDARR; B="$LI/api/v1"
+  log "Konfiguriere Lidarr"
+  set_auth "$K" "$B" lidarr || warn "  Login konnte nicht gesetzt werden"
+  if ! arr "$K" GET "$B/rootfolder" | jq -e 'any(.[]; .path=="/data/media/music")' >/dev/null; then
+    _qp=$(arr "$K" GET "$B/qualityprofile" | jq -r '.[0].id // empty')
+    _mp=$(arr "$K" GET "$B/metadataprofile" | jq -r '([.[] | select(.name != "None")][0].id) // .[0].id // empty')
+    if [[ -n $_qp && -n $_mp ]]; then
+      arr "$K" POST "$B/rootfolder" "$(jq -nc --argjson q "$_qp" --argjson m "$_mp" '{name:"Musik", path:"/data/media/music",
+          defaultQualityProfileId:$q, defaultMetadataProfileId:$m, defaultMonitorOption:"all",
+          defaultNewItemMonitorOption:"all", defaultTags:[]}')" >/dev/null && log "  Root-Ordner /data/media/music" \
+        || warn "  Root-Ordner /data/media/music konnte nicht angelegt werden"
+    else
+      warn "  Lidarr-Profile nicht lesbar – Root-Ordner /data/media/music bitte in Lidarr anlegen"
+    fi
+  fi
+  # Musik wird von InfiniDysk kopiert (nicht verlinkt): klein genug und danach unabhängig vom Usenet-Mount
+  arr_add "$K" "$B" downloadclient Sabnzbd InfiniDysk \
+    "$(jq -nc --arg h "$SERVER_IP" --argjson p $P_INFINIDYSK --arg k "$NZBDAV_API_KEY" --arg c "$CAT_MUSIC" \
+         '{host:$h,port:$p,apiKey:$k,useSsl:false,urlBase:"",musicCategory:$c}')" \
+    '{"priority":1,"removeCompletedDownloads":true,"removeFailedDownloads":true}' || true
+  [[ $(nd_ver) == 2 ]] || warn "  In InfiniDysk (SABnzbd-Tab) die Kategorie „$CAT_MUSIC“ ergänzen, falls noch nicht geschehen."
+fi
+
 log "Konfiguriere Prowlarr"
 PB="$PR/api/v1"
 set_auth "$KEY_PROWLARR" "$PB" prowlarr || warn "  Login konnte nicht gesetzt werden"
-PR_APPS=(Radarr Sonarr); [[ $WHISPARR_ENABLED == true ]] && PR_APPS+=(Whisparr)
+PR_APPS=(Radarr Sonarr); [[ $WHISPARR_ENABLED == true ]] && PR_APPS+=(Whisparr); [[ $LIDARR_ENABLED == true ]] && PR_APPS+=(Lidarr)
 WS_URL="http://$SERVER_IP:$P_WHISPARR_SEARCH"
 for app in "${PR_APPS[@]}"; do
   pu=$PR
@@ -6168,17 +6496,19 @@ for app in "${PR_APPS[@]}"; do
     Radarr)   u=$RA; k=$KEY_RADARR ;;
     Sonarr)   u=$SO; k=$KEY_SONARR ;;
     Whisparr) u=$WH; k=$KEY_WHISPARR; running whisparr-search && pu=$WS_URL ;;
+    Lidarr)   u=$LI; k=$KEY_LIDARR ;;
   esac
   arr_add "$KEY_PROWLARR" "$PB" applications "$app" "$app" \
     "$(jq -nc --arg pu "$pu" --arg bu "$u" --arg k "$k" '{prowlarrUrl:$pu,baseUrl:$bu,apiKey:$k}')" \
     '{"syncLevel":"fullSync"}' || true
 done
-# Whisparr abgeschaltet: App-Eintrag in Prowlarr entfernen
-if [[ $WHISPARR_ENABLED != true ]]; then
-  for id in $(arr "$KEY_PROWLARR" GET "$PB/applications" | jq -r --arg u "$WH" '.[] | select(.name=="Whisparr" and ((.fields[]? | select(.name=="baseUrl") | .value) == $u)) | .id' 2>/dev/null); do
-    arr "$KEY_PROWLARR" DELETE "$PB/applications/$id" >/dev/null && log "  Whisparr aus Prowlarr entfernt"
+# Whisparr/Lidarr abgeschaltet: App-Eintrag in Prowlarr entfernen
+for _off in "Whisparr|$WH|$WHISPARR_ENABLED" "Lidarr|$LI|$LIDARR_ENABLED"; do
+  IFS='|' read -r _n _u _on <<<"$_off"; [[ $_on == true ]] && continue
+  for id in $(arr "$KEY_PROWLARR" GET "$PB/applications" | jq -r --arg n "$_n" --arg u "$_u" '.[] | select(.name==$n and ((.fields[]? | select(.name=="baseUrl") | .value) == $u)) | .id' 2>/dev/null); do
+    arr "$KEY_PROWLARR" DELETE "$PB/applications/$id" >/dev/null && log "  $_n aus Prowlarr entfernt"
   done
-fi
+done
 for entry in "${INDEXERS[@]}"; do
   IFS='|' read -r iname iurl ikey <<<"$entry"
   if arr "$KEY_PROWLARR" GET "$PB/indexer" | jq -e --arg n "$iname" 'any(.[]; .name==$n)' >/dev/null; then continue; fi
@@ -6194,7 +6524,7 @@ if ((${#ARR_RESTART[@]})); then
   log "Allowed Hosts geändert – Neustart: ${ARR_RESTART[*]}"
   docker restart "${ARR_RESTART[@]}" >/dev/null || warn "  Neustart fehlgeschlagen"
   for _c in "${ARR_RESTART[@]}"; do   # warten, bis die API wieder antwortet (Recyclarr & Co. brauchen sie)
-    case $_c in radarr) _p=$P_RADARR ;; sonarr) _p=$P_SONARR ;; prowlarr) _p=$P_PROWLARR ;; *) _p=${P_WHISPARR:-} ;; esac
+    case $_c in radarr) _p=$P_RADARR ;; sonarr) _p=$P_SONARR ;; prowlarr) _p=$P_PROWLARR ;; lidarr) _p=$P_LIDARR ;; *) _p=${P_WHISPARR:-} ;; esac
     for _i in $(seq 1 30); do curl -fs -m 3 "http://127.0.0.1:$_p/ping" >/dev/null 2>&1 && break; sleep 2; done
   done
 fi
@@ -6411,6 +6741,10 @@ jf_set_hwaccel() {
   log "  Hardware-Beschleunigung: $JF_HW_TYPE${JF_HW_DEV:+ ($JF_HW_DEV)}"
 }
 
+# Ordner je Medientyp (lokal + SMB) – für Emby/Jellyfin und Plex
+mapfile -t _smb_m < <(smb_paths movies); mapfile -t _smb_t < <(smb_paths tv); mapfile -t _smb_mu < <(smb_paths music)
+MUSIC_PATHS=(); music_local && MUSIC_PATHS+=(/data/media/music); MUSIC_PATHS+=("${_smb_mu[@]}")
+
 log "Konfiguriere $MS_LABEL"
 # Jellyfin: Standard-Header "Authorization" (Jellyfin 12 lehnt die alten ab)
 # Emby:     X-Emby-Authorization / X-Emby-Token, API unter /emby
@@ -6457,8 +6791,9 @@ if [[ -n $JF_TOKEN && $JF_TOKEN != null ]]; then
       ["TheMovieDb","The Open Movie Database"] as $mm | ["TheMovieDb","FanArt"] as $im |
       ["TheMovieDb","TheTVDB","The Open Movie Database"] as $mt | ["TheMovieDb","TheTVDB","FanArt"] as $it |
       if $t == "movies" then [to("Movie"; $mm; $im), to("BoxSet"; ["TheMovieDb"]; $im)]
-      else [to("Series"; $mt; $it), to("Season"; ["TheMovieDb","TheTVDB"]; ["TheMovieDb","TheTVDB"]),
-            to("Episode"; ["TheMovieDb","TheTVDB"]; ["TheMovieDb","TheTVDB"])] end'
+      elif $t == "tvshows" then [to("Series"; $mt; $it), to("Season"; ["TheMovieDb","TheTVDB"]; ["TheMovieDb","TheTVDB"]),
+            to("Episode"; ["TheMovieDb","TheTVDB"]; ["TheMovieDb","TheTVDB"])]
+      else [] end'
   }
   add_lib() {  # name type path
     grep -qx "$1" <<<"$existing" && return 0
@@ -6469,8 +6804,31 @@ if [[ -n $JF_TOKEN && $JF_TOKEN != null ]]; then
           EnableChapterImageExtraction:false, ExtractChapterImagesDuringLibraryScan:false,
           EnableRealtimeMonitor:false } + (if ($to|length) > 0 then {TypeOptions:$to} else {} end))}')" >/dev/null && log "  Bibliothek $1 → $3"
   }
-  add_lib Filme  movies  /data/media/movies
-  add_lib Serien tvshows /data/media/tv
+  # Bibliothek anlegen bzw. Ordner abgleichen: eigene Pfade ergänzen, nicht mehr eingetragene
+  # SMB-Ordner entfernen. Ordner, die du selbst hinzugefügt hast, bleiben unberührt.
+  jf_sync_lib() {  # name typ pfad...
+    local name=$1 type=$2 cur p; shift 2
+    (($#)) || return 0
+    if ! grep -qx "$name" <<<"$existing"; then
+      add_lib "$name" "$type" "$1"; existing+=$'\n'"$name"
+    fi
+    cur=$(jfc GET /Library/VirtualFolders | jq -r --arg n "$name" '.[] | select(.Name==$n) | .Locations[]?') || return 0
+    for p in "$@"; do
+      grep -qxF "$p" <<<"$cur" && continue
+      jfc POST "/Library/VirtualFolders/Paths?refreshLibrary=true" \
+        "$(jq -nc --arg n "$name" --arg p "$p" '{Name:$n, Path:$p, PathInfo:{Path:$p}}')" >/dev/null \
+        && log "  $name: Ordner $p ergänzt" || warn "  $name: Ordner $p konnte nicht ergänzt werden (erreichbar?)"
+    done
+    while IFS= read -r p; do
+      [[ $p == "$SMB_CT"/* ]] || continue
+      printf '%s\n' "$@" | grep -qxF "$p" && continue
+      jfc DELETE "/Library/VirtualFolders/Paths?name=$(uenc "$name")&path=$(uenc "$p")&refreshLibrary=true" >/dev/null \
+        && log "  $name: Ordner $p entfernt" || warn "  $name: Ordner $p konnte nicht entfernt werden"
+    done <<<"$cur"
+  }
+  jf_sync_lib Filme  movies  /data/media/movies "${_smb_m[@]}"
+  jf_sync_lib Serien tvshows /data/media/tv     "${_smb_t[@]}"
+  jf_sync_lib Musik  music   "${MUSIC_PATHS[@]}"
   [[ $WHISPARR_ENABLED == true ]] && add_lib "$ADULT_LIB" movies /data/media/adult
   if [[ $MS_CT == jellyfin ]]; then
     jf_set_hwaccel || warn "  Hardware-Beschleunigung konnte nicht gesetzt werden – Dashboard → Wiedergabe → Transcoding"
@@ -6492,6 +6850,7 @@ else
   warn "  $MS_LABEL-Login fehlgeschlagen (bestehende Instanz mit anderem Passwort?) – Bibliotheken bitte manuell anlegen."
 fi
 
+NOTIF_TOP_PLEX='{"onDownload":true,"onUpgrade":true,"onRename":true,"onMovieDelete":true,"onMovieFileDelete":true,"onSeriesDelete":true,"onEpisodeFileDelete":true}'
 if [[ -n $JF_KEY ]]; then
   NOTIF_TOP='{"onDownload":true,"onUpgrade":true,"onRename":true,"onMovieDelete":true,"onMovieFileDelete":true,"onSeriesDelete":true,"onEpisodeFileDelete":true}'
   NOTIF_F=$(jq -nc --arg h "$SERVER_IP" --argjson p $P_JELLYFIN --arg k "$JF_KEY" \
@@ -6503,7 +6862,9 @@ if [[ -n $JF_KEY ]]; then
   WEBHOOK_TOP='{"onGrab":false,"onDownload":true,"onUpgrade":true,"onRename":true,"onMovieFileDelete":true,"onEpisodeFileDelete":true}'
   # Radarr/Sonarr geben den Key nur maskiert zurück -> zuletzt verwendeten Key merken
   _prev=$(cat "$STATE_DIR/.notif_key" 2>/dev/null || true)
-  for _a in "$KEY_RADARR|$RA/api/v3" "$KEY_SONARR|$SO/api/v3"; do
+  _arrs=("$KEY_RADARR|$RA/api/v3" "$KEY_SONARR|$SO/api/v3")
+  [[ $LIDARR_ENABLED == true ]] && _arrs+=("$KEY_LIDARR|$LI/api/v1")
+  for _a in "${_arrs[@]}"; do
     _k=${_a%%|*}; _b=${_a#*|}
     # Einträge des anderen Mediaservers entfernen; eigene bei geändertem Key erneuern
     for _id in $(arr "$_k" GET "$_b/notification" | jq -r --arg n "$MS_LABEL" --arg ms "$MS_CT" \
@@ -6514,12 +6875,90 @@ if [[ -n $JF_KEY ]]; then
            or (.implementation == "Webhook" and .name == $wh and ($ms != "emby" or $renew))) | .id' 2>/dev/null); do
       arr "$_k" DELETE "$_b/notification/$_id" >/dev/null || true
     done
-    arr_add "$_k" "$_b" notification MediaBrowser "$MS_LABEL" "$NOTIF_F" "$NOTIF_TOP" || true
+    _nt=$NOTIF_TOP; _wt=$WEBHOOK_TOP
+    if [[ $_b == */api/v1 ]]; then     # Lidarr: andere Namen für die Auslöser
+      _nt='{"onReleaseImport":true,"onUpgrade":true,"onRename":true}'
+      _wt='{"onGrab":false,"onReleaseImport":true,"onUpgrade":true,"onRename":true}'
+    fi
+    arr_add "$_k" "$_b" notification MediaBrowser "$MS_LABEL" "$NOTIF_F" "$_nt" || true
     if [[ $MS_CT == emby ]]; then
-      arr_add "$_k" "$_b" notification Webhook "$WEBHOOK_NAME" "$WEBHOOK_F" "$WEBHOOK_TOP" || true
+      arr_add "$_k" "$_b" notification Webhook "$WEBHOOK_NAME" "$WEBHOOK_F" "$_wt" || true
     fi
   done
   echo "$JF_KEY" > "$STATE_DIR/.notif_key"; chmod 600 "$STATE_DIR/.notif_key"
+fi
+
+# ------------------------------- 8b. Plex ------------------------------------
+plexc() {  # METHOD PFAD -> JSON (Token im Header)
+  curl -fsS -m 30 -X "$1" -H "X-Plex-Token: $PLEX_TOKEN" -H 'Accept: application/json' "http://127.0.0.1:$P_PLEX$2"
+}
+plex_prefs() {  # Analysen aus, die ganze Dateien lesen würden (auf dem Usenet-Mount = komplettes Streamen)
+  local kv n=0 skip=()
+  for kv in GenerateBIFBehavior=never GenerateChapterThumbBehavior=never LoudnessAnalysisBehavior=never \
+            GenerateIntroMarkerBehavior=never GenerateCreditsMarkerBehavior=never GenerateAdMarkerBehavior=never \
+            GenerateVADBehavior=never MusicAnalysisBehavior=never ButlerTaskDeepMediaAnalysis=0 \
+            FSEventLibraryUpdatesEnabled=0 FSEventLibraryPartialScanEnabled=0; do
+    if plexc PUT "/:/prefs?$kv" >/dev/null 2>&1; then n=$((n+1)); else skip+=("${kv%%=*}"); fi
+  done
+  log "  Analysen abgeschaltet, die ganze Dateien lesen ($n Einstellungen)"
+  ((${#skip[@]})) && log "  (in dieser Plex-Version nicht vorhanden: ${skip[*]})"
+  return 0
+}
+plex_lib() {  # titel typ agent scanner pfad...
+  local title=$1 type=$2 agent=$3 scanner=$4 secs key cur q p all=(); shift 4
+  (($#)) || return 0
+  secs=$(plexc GET /library/sections) || { warn "  Plex-Bibliotheken nicht lesbar"; return 1; }
+  key=$(jq -r --arg t "$title" --arg ty "$type" '.MediaContainer.Directory[]? | select(.title==$t and .type==$ty) | .key' <<<"$secs" | head -1)
+  if [[ -z $key ]]; then
+    q="name=$(uenc "$title")&type=$type&agent=$(uenc "$agent")&scanner=$(uenc "$scanner")&language=$(uenc "$LANG_CODE")"
+    for p in "$@"; do q+="&location=$(uenc "$p")"; done
+    plexc POST "/library/sections?$q" >/dev/null && log "  Plex-Bibliothek $title → $*" \
+      || warn "  Plex-Bibliothek $title konnte nicht angelegt werden"
+    return 0
+  fi
+  cur=$(jq -r --arg k "$key" '.MediaContainer.Directory[] | select(.key==$k) | .Location[]?.path' <<<"$secs")
+  all=("$@")
+  while IFS= read -r p; do      # eigene Ordner (nicht unter /mnt/smb) behalten
+    [[ -n $p && $p != "$SMB_CT"/* ]] || continue
+    printf '%s\n' "${all[@]}" | grep -qxF "$p" || all+=("$p")
+  done <<<"$cur"
+  if [[ $(printf '%s\n' "${all[@]}" | sort) != "$(grep -v '^$' <<<"$cur" | sort)" ]]; then
+    q="agent=$(uenc "$agent")"; for p in "${all[@]}"; do q+="&location=$(uenc "$p")"; done
+    plexc PUT "/library/sections/$key?$q" >/dev/null && plexc GET "/library/sections/$key/refresh" >/dev/null 2>&1 \
+      && log "  Plex-Bibliothek $title: Ordner abgeglichen" || warn "  Plex-Bibliothek $title: Ordner nicht abgeglichen"
+  fi
+  return 0
+}
+PLEX_TOKEN=""
+if [[ $PLEX_ENABLED == true ]] && exists plex; then
+  log "Konfiguriere Plex"
+  for _i in $(seq 1 40); do curl -fs -m 3 "http://127.0.0.1:$P_PLEX/identity" >/dev/null 2>&1 && break; sleep 3; done
+  for _i in $(seq 1 20); do PLEX_TOKEN=$(plex_token); [[ -n $PLEX_TOKEN || -z ${PLEX_CLAIM:-} ]] && break; sleep 3; done
+  if [[ -z $PLEX_TOKEN ]]; then
+    warn "  Plex ist noch nicht angemeldet: Claim-Token von https://plex.tv/claim holen und im Dashboard"
+    warn "  unter Einstellungen → Mediaserver eintragen und speichern (der Token gilt nur 4 Minuten)."
+  else
+    plex_prefs
+    plex_lib Filme  movie  tv.plex.agents.movie  "Plex Movie"     /data/media/movies "${_smb_m[@]}"
+    plex_lib Serien show   tv.plex.agents.series "Plex TV Series" /data/media/tv     "${_smb_t[@]}"
+    plex_lib Musik  artist tv.plex.agents.music  "Plex Music"     "${MUSIC_PATHS[@]}"
+    # Radarr/Sonarr/Lidarr melden neue Dateien direkt an Plex (Teil-Scan des Ordners)
+    _pf=$(jq -nc --arg h "$SERVER_IP" --argjson p "$P_PLEX" --arg t "$PLEX_TOKEN" '{host:$h,port:$p,useSsl:false,authToken:$t,updateLibrary:true}')
+    _arrs=("$KEY_RADARR|$RA/api/v3|$NOTIF_TOP_PLEX" "$KEY_SONARR|$SO/api/v3|$NOTIF_TOP_PLEX")
+    [[ $LIDARR_ENABLED == true ]] && _arrs+=("$KEY_LIDARR|$LI/api/v1|{\"onReleaseImport\":true,\"onUpgrade\":true,\"onRename\":true}")
+    for _a in "${_arrs[@]}"; do
+      IFS='|' read -r _k _b _top <<<"$_a"
+      arr_add "$_k" "$_b" notification PlexServer Plex "$_pf" "$_top" || true
+    done
+  fi
+else
+  # Plex aus: Benachrichtigungen an Plex wieder entfernen
+  for _a in "$KEY_RADARR|$RA/api/v3" "$KEY_SONARR|$SO/api/v3" $([[ $LIDARR_ENABLED == true ]] && echo "$KEY_LIDARR|$LI/api/v1"); do
+    _k=${_a%%|*}; _b=${_a#*|}
+    for _id in $(arr "$_k" GET "$_b/notification" 2>/dev/null | jq -r '.[] | select(.implementation=="PlexServer" and .name=="Plex") | .id' 2>/dev/null); do
+      arr "$_k" DELETE "$_b/notification/$_id" >/dev/null && log "  Plex-Benachrichtigung aus ${_b%/api*} entfernt" || true
+    done
+  done
 fi
 
 # ------------------------------- 9. Seerr ------------------------------------
@@ -7559,6 +7998,9 @@ $([[ $AIOSTREAMS_ENABLED == true ]] && echo "  AIOStreams  ${AIO_URL:-}/stremio/
 $([[ $NZBHYDRA_ENABLED == true ]] && echo "  NZBHydra2   http://$SERVER_IP:$P_NZBHYDRA")
 $([[ $NEWZNAB_PROXY_ENABLED == true ]] && echo "  NZB-Proxy   http://$SERVER_IP:$P_NEWZNAB_PROXY")
 $([[ $WHISPARR_SEARCH == true && $WHISPARR_ENABLED == true ]] && echo "  W-Suche     http://$SERVER_IP:$P_WHISPARR_SEARCH")
+$([[ $PLEX_ENABLED == true ]] && echo "  Plex        http://$SERVER_IP:$P_PLEX/web")
+$([[ $LIDARR_ENABLED == true ]] && echo "  Lidarr      http://$SERVER_IP:$P_LIDARR")
+$(smb_active && echo "  SMB         $(smb_list | jq -r '[.[] | "\(.name) (\(.type))"] | join(", ")') unter $SMB_HOST_DIR")
   Seerr       $SE        ← hier Filme/Serien anfragen
   $(printf '%-11s' "$MS_LABEL") http://$SERVER_IP:$P_JELLYFIN
   Radarr      $RA

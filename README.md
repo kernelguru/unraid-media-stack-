@@ -264,6 +264,33 @@ So funktioniert die Einstellungsseite:
 - **Whisparr-Metadatenquelle:** In Whisparr unter Settings → General die Metadatenquelle für Filme auf **ThePornDB** stellen. Sonst sucht Whisparr bei TMDb und findet die meisten Titel nicht. „Zu Whisparr“ übergibt die TPDB-ID.
 - Funktionen: Filme/Szenen, Sortierung „Neu erschienen“/„Neu bei TPDB“, Laufzeitfilter, echte Filter nach Studio, Darsteller und Kategorie, Nachladen beim Scrollen, Detailansicht, Lieblingsstudios (★) mit eigener Ansicht, Markierung „in Whisparr“. TPDB liefert keine Bewertungen, daher gibt es keine Sortierung nach Qualität.
 
+## Plex (zusätzlich)
+
+`PLEX_ENABLED=true` startet Plex **neben** Emby/Jellyfin. Seerr bleibt beim Hauptserver.
+
+- **Anmelden:** Claim-Token von [plex.tv/claim](https://plex.tv/claim) holen und im Dashboard unter Einstellungen → Mediaserver eintragen. Der Token ist nur 4 Minuten gültig, also direkt vor dem Speichern holen. Danach wird er nicht mehr gebraucht.
+- **Bibliotheken:** Filme, Serien, Musik, jeweils mit den lokalen Ordnern und den passenden SMB-Freigaben. Adult kommt nicht nach Plex.
+- **Streaming-freundlich:** Abgeschaltet sind Vorschaubilder, Kapitelbilder, Intro-, Abspann- und Werbe-Erkennung, Lautstärke- und Musik-Analyse, die tiefe Medienanalyse und das Überwachen der Ordner. Auf dem Usenet-Mount würde sonst jede Datei einmal komplett gestreamt. Neue Dateien melden Radarr, Sonarr und Lidarr direkt an Plex.
+- Plex läuft im Host-Netz (Port 32400) und bekommt eine vorhandene `/dev/dri` für Hardware-Transcoding durchgereicht. Das braucht bei Plex einen Plex Pass.
+
+## Musik und Lidarr
+
+`LIDARR_ENABLED=true` startet Lidarr (Port 8686):
+
+- Download über InfiniDysk mit der Kategorie `music`. Bei InfiniDysk 2.x wird sie automatisch angelegt, bei 1.x bitte im SABnzbd-Tab ergänzen.
+- Ablage in `/data/media/music`. Musik wird kopiert, nicht verlinkt, und ist danach unabhängig vom Usenet-Mount.
+- Prowlarr synchronisiert die Indexer, Emby/Jellyfin und Plex bekommen die Bibliothek **Musik**.
+
+## Externe SMB-Freigaben
+
+Im Dashboard unter **Einstellungen → SMB-Freigaben**: je Freigabe Name, Medientyp (Filme / Serien / Musik), Server, Freigabe, optional Unterordner, Benutzer und Passwort.
+
+- Der Container `mediastack-smb` (rclone) hängt jede Freigabe **nur lesend** unter `/mnt/mediastack-smb/<name>` ein, auf Unraid unter `/mnt/remotes/mediastack-smb/<name>`. In den Mediaservern heißt sie `/mnt/smb/<name>`. Das geht auch im unprivilegierten LXC, FUSE reicht.
+- Die Freigabe wird automatisch in die passende Bibliothek von Emby/Jellyfin **und** Plex eingetragen. Entfernst du sie, verschwindet sie dort wieder. Ordner, die du selbst hinzugefügt hast, bleiben unberührt.
+- Alle 30 s wird geprüft und bei Bedarf neu eingehängt. Die Mediaserver binden den Elternordner ein und sehen einen neuen Mount ohne Neustart. Nicht erreichbare Freigaben zeigt das Dashboard, und Gotify meldet sie.
+- Passwörter gehen nur über stdin an `rclone obscure` und stehen in `appdata/mediastack/smb/rclone.conf` (Rechte 600). In den Einstellungen sind sie maskiert, ein leeres Passwortfeld heißt „unverändert“.
+- Radarr und Sonarr sehen die Freigaben nicht. Sie sind reine Bibliotheken für die Mediaserver.
+
 ## Whisparr-Suche (Such-Wrapper)
 
 `WHISPARR_SEARCH=true` (nur mit Whisparr) setzt einen kleinen Wrapper zwischen Whisparr und Prowlarr:
