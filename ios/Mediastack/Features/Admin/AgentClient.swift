@@ -167,6 +167,32 @@ actor AgentClient {
         return (try? JSONDecoder().decode(Reply.self, from: data))?.isSelf ?? false
     }
 
+    /// Abgleich Plex-Watchlist → Seerr (nil, wenn er im Script aus ist). Geht ohne Login.
+    func watchlistBridge() async throws -> WatchlistBridge? {
+        let (data, code) = try await raw("GET", "info", token: token)
+        try check(data, code)
+        struct Reply: Decodable {
+            var system: Systems?
+            struct Systems: Decodable {
+                var watchlist: WatchlistBridge?
+                enum CodingKeys: String, CodingKey { case watchlist = "plex-watchlist" }
+            }
+        }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.system?.watchlist
+    }
+
+    /// Watchlist sofort abgleichen statt erst beim nächsten 2-Minuten-Takt (Admin).
+    func syncWatchlist() async throws {
+        _ = try await authed("POST", "restart", body: ["container": "plex-watchlist"])
+    }
+
+    /// Prowlarr-Indexer-Statistik (Aufrufe, Grabs) der letzten 1, 7 oder 30 Tage. Geht ohne Login.
+    func indexerStats(days: Int) async throws -> IndexerStats {
+        let (data, code) = try await raw("GET", "indexerstats", query: [URLQueryItem(name: "days", value: String(days))], token: token)
+        try check(data, code)
+        return try decode(IndexerStats.self, data)
+    }
+
     // MARK: intern
 
     private func setToken(_ value: String?) {

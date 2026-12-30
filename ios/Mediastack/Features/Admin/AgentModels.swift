@@ -208,3 +208,43 @@ struct NDVersions: Decodable, Equatable, Sendable {
     var error: String?
     var job: AgentJob?
 }
+
+
+/// system["plex-watchlist"] aus GET /api/info.
+struct WatchlistBridge: Decodable, Sendable, Equatable {
+    var running: Bool?
+    var summary: Summary?
+
+    struct Summary: Decodable, Sendable, Equatable {
+        var t: Double?
+        var count: Int?
+        var requested: Int?
+        var error: String?
+        var recent: [String]?
+        var interval: Int?
+    }
+
+    var lastSync: Date? { summary?.t.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil } }
+}
+
+/// GET /api/indexerstats?days=N (Prowlarr, über den Agent).
+struct IndexerStats: Decodable, Sendable, Equatable {
+    var days: Int
+    var tiers_on: Bool?
+    var indexers: [Indexer]
+
+    struct Indexer: Decodable, Sendable, Equatable, Identifiable {
+        var id: Int?
+        var name: String
+        var queries: Int
+        var grabs: Int
+        var rss: Int
+        var failed: Int
+        var avg_ms: Double
+        var tier: Int?
+
+        var stableID: Int { id ?? abs(name.hashValue) }
+        /// Aufrufe = Suchen + RSS (Prowlarr zählt sie getrennt)
+        var calls: Int { queries + rss }
+    }
+}

@@ -116,6 +116,7 @@ struct ServicesTile: View {
 
 struct StreamsTile: View {
     var load: OverviewLoad<[MediaSession]>
+    var notes: [String] = []
     var serverName: String
 
     var body: some View {
@@ -128,20 +129,34 @@ struct StreamsTile: View {
             case .idle, .loading:
                 TileLoading()
             case .failed(let msg):
-                TilePlaceholder(text: "\(serverName): \(msg)")
+                TilePlaceholder(text: msg.contains(":") ? msg : "\(serverName.isEmpty ? "Mediaserver" : serverName): \(msg)")
             case .loaded(let sessions) where sessions.isEmpty:
                 TilePlaceholder(text: "Gerade wird nichts geschaut", systemImage: "moon.zzz")
+                notesView
             case .loaded(let sessions):
+                let several = Set(sessions.compactMap(\.server)).count > 1 || serverName.contains("+")
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(sessions) { StreamRow(session: $0) }
+                    ForEach(sessions) { StreamRow(session: $0, showServer: several) }
                 }
+                notesView
             }
+        }
+    }
+}
+
+extension StreamsTile {
+    @ViewBuilder fileprivate var notesView: some View {
+        ForEach(notes, id: \.self) { note in
+            Label(note, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
         }
     }
 }
 
 private struct StreamRow: View {
     var session: MediaSession
+    var showServer = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -171,14 +186,25 @@ private struct StreamRow: View {
                     ProgressView(value: p).tint(session.isPaused ? Color.gray : Color.purple)
                 }
                 HStack(spacing: 6) {
-                    Text(session.isTranscoding ? "Transcode" : "Direct Play")
-                        .foregroundStyle(session.isTranscoding ? Color.orange : Color.green)
+                    if showServer, let server = session.server {
+                        Text(server)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.15), in: Capsule())
+                    }
+                    Text(session.method.label)
+                        .foregroundStyle(session.method.tint)
                     if let r = session.remaining, r > 0 {
                         Text("· noch \(Duration.seconds(r).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))")
                             .foregroundStyle(.secondary)
                     }
                 }
                 .font(.caption2)
+                if let detail = session.detail {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -186,6 +212,16 @@ private struct StreamRow: View {
 
     private var who: String {
         [session.user, session.device ?? session.client].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension PlaybackMethod {
+    var tint: Color {
+        switch self {
+        case .directPlay: return .green
+        case .directStream: return .teal
+        case .transcode: return .orange
+        }
     }
 }
 

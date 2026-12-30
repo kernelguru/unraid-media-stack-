@@ -19,6 +19,7 @@ struct OverviewView: View {
         OverviewContent(
             server: model.server,
             streams: model.streams,
+            streamNotes: model.streamNotes,
             infiniDysk: model.infiniDysk,
             log: model.log,
             logNeedsLogin: model.logNeedsLogin,
@@ -75,6 +76,7 @@ struct OverviewView: View {
 struct OverviewContent: View {
     var server: OverviewServerSnapshot
     var streams: OverviewLoad<[MediaSession]>
+    var streamNotes: [String] = []
     var infiniDysk: OverviewLoad<InfiniDyskStatus>
     var log: OverviewLoad<OverviewLogSnapshot>
     var logNeedsLogin: Bool
@@ -105,7 +107,8 @@ struct OverviewContent: View {
             .padding([.horizontal, .top])
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ServicesTile(server: server)
-                StreamsTile(load: streams, serverName: server.mediaServer?.name ?? "Mediaserver")
+                StreamsTile(load: streams, notes: streamNotes,
+                            serverName: [server.mediaServer?.name, server.plex?.name].compactMap { $0 }.joined(separator: " + "))
                 if let infiniDyskLive {
                     InfiniDyskLiveTile(load: infiniDyskLive, updated: liveUpdated, sparkline: liveSparkline)
                 } else if showInfiniV1Card {
@@ -179,10 +182,10 @@ extension MediaSession {
     static let previews: [MediaSession] = [
         MediaSession(id: "1", user: "marc", client: "Infuse", device: "Apple TV Wohnzimmer",
                      title: "Severance", subtitle: "S02E04 · Woe's Hollow", itemType: "Episode",
-                     progress: 0.42, remaining: 1_860, isPaused: false, isTranscoding: false),
+                     progress: 0.42, remaining: 1_860, isPaused: false, method: .directPlay, detail: "4K · HEVC · 38,0 Mbit/s", server: "Emby"),
         MediaSession(id: "2", user: "gast", client: "Jellyfin Web", device: "Firefox",
                      title: "Dune: Part Two", subtitle: "2024", itemType: "Movie",
-                     progress: 0.81, remaining: 1_200, isPaused: true, isTranscoding: true),
+                     progress: 0.81, remaining: 1_200, isPaused: true, method: .transcode, detail: "HEVC → H.264 · 1080p · Hardware · 8,0 Mbit/s", server: "Plex"),
     ]
 }
 

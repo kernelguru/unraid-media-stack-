@@ -328,7 +328,7 @@ So sehen die Indexer weniger Anfragen ohne Grab, die bei vielen Indexern wie Str
 - Kommt nichts Passendes, probiert sie bessere Suchbegriffe: ohne Jahr, ohne Satzzeichen, ohne führende Null, Studio + Titel, bei Szenen `TabooHeat 26.12.28`.
 - Benennt sicher passende Releases um (`Load.Sharing.4.XXX.1080p` → `Load Sharing 04 (2026) XXX 1080p`) und lernt, was wirkt.
 
-**Status:** `http://<server-ip>:5078` (Login wie die Apps) zeigt die Stufen (gefragt, übersprungen, RSS übersprungen), die Zahlen je App, die Eskalationen und den Whisparr-Lernstand.
+**Status:** `http://<server-ip>:5078` (Login wie die Apps) zeigt die Stufen (gefragt, übersprungen, RSS übersprungen), die Zahlen je App, die Eskalationen und den Whisparr-Lernstand. Dieselben Zahlen gibt es als JSON unter `/api/stats` (gleicher Login), die iOS-App zeigt sie unter *Server → Such-Statistik*.
 
 ## Indexer-Statistik
 
@@ -336,7 +336,7 @@ Das Dashboard zeigt unter **Indexer** die Zahlen aus Prowlarr für 24 Stunden, 7
 - die Anteile an Anfragen und Grabs als Balken
 - eine Tabelle mit Anfragen, RSS, Grabs, **Grabs je 100 Anfragen**, Fehlern und Antwortzeit, bei aktiven Stufen auch mit der Stufe
 
-Suchen, die über NZBHydra2 laufen, sieht Prowlarr nicht.
+Suchen, die über NZBHydra2 laufen, sieht Prowlarr nicht. In der iOS-App steht dieselbe Statistik unter *Server → Such-Statistik*.
 
 ## InfiniDysk 2.x (Upgrade)
 

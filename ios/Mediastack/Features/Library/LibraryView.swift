@@ -12,6 +12,9 @@ struct LibraryView: View {
     @State private var filter: LibraryFilter = .all
     @State private var isLoading = false
     @State private var error: String?
+    @State private var scanTarget: ScanTarget?
+
+    enum ScanTarget: Hashable, Identifiable { case main, plex; var id: Self { self } }
 
     var body: some View {
         NavigationStack {
@@ -57,14 +60,29 @@ struct LibraryView: View {
                               ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                     }
                 }
-                if let server = serverStore.mediaServer {
+                let server = serverStore.mediaServer
+                let plex = serverStore.app(named: "Plex") != nil && PlexAccount.isLoggedIn
+                if server != nil || plex {
                     ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink {
-                            LibraryScanView(app: server)
+                        Menu {
+                            if let server {
+                                Button("\(server.name)-Scan", systemImage: "arrow.triangle.2.circlepath") { scanTarget = .main }
+                            }
+                            if plex {
+                                Button("Plex-Scan", systemImage: "arrow.triangle.2.circlepath") { scanTarget = .plex }
+                            }
                         } label: {
-                            Label("\(server.name)-Scan", systemImage: "arrow.triangle.2.circlepath")
+                            Label("Scan", systemImage: "arrow.triangle.2.circlepath")
                         }
                     }
+                }
+            }
+            .navigationDestination(item: $scanTarget) { target in
+                switch target {
+                case .main:
+                    if let server = serverStore.mediaServer { LibraryScanView(app: server) }
+                case .plex:
+                    PlexScanView()
                 }
             }
             .navigationDestination(for: ArrMovie.self) { movie in

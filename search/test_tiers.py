@@ -2,7 +2,7 @@
 # Offline-Test: Indexer-Stufen, RSS, Eskalation, deutsche Titel/Umlaute.
 # Simuliert Prowlarr (Indexer 1/2/3), Radarr, Sonarr, Lidarr und Seerr. Anfragen an die Indexer kommen
 # wie bei einem echten Arr gleichzeitig.   python3 test_tiers.py
-import json, os, sys, tempfile, threading, time, urllib.parse, urllib.request
+import json, os, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TMP = tempfile.mkdtemp()
@@ -223,5 +223,13 @@ page = urllib.request.urlopen(urllib.request.Request(BASE + "/", headers={"Autho
 check("Statusseite zeigt Stufen und Apps", "Indexer-Stufen" in page and "Sonarr" in page and "RSS aus Speicher" in page)
 check("Statusseite zeigt Indexer-Namen statt nur IDs", "House of Usenet <span class=d>(2)</span>" in page and "NZBgeek" in page, page[page.find("Indexer-Stufen"):][:600])
 check("Auch noch ungenutzte Indexer stehen in der Liste", "Noch ungenutzt" in page)
+st = json.loads(urllib.request.urlopen(urllib.request.Request(BASE + "/api/stats", headers={"Authorization": "Basic YWRtaW46Z2VoZWlt"})).read())
+hou = next((t for t in st["tiers"] if t["id"] == 2), {})
+check("JSON-Statistik für die App", st["tiers_on"] and hou.get("name") == "House of Usenet" and hou.get("suppressed", 0) > 0
+      and any(a["app"] == "sonarr" for a in st["apps"]) and "searches" in st["stats"], st)
+try:
+    urllib.request.urlopen(BASE + "/api/stats"); check("JSON-Statistik nur mit Login", False)
+except urllib.error.HTTPError as e:
+    check("JSON-Statistik nur mit Login", e.code == 401)
 print("\nalle Tests bestanden" if ok else "\nFEHLER")
 sys.exit(0 if ok else 1)

@@ -22,6 +22,15 @@ struct SeerrView: View {
             .appBackground()
             .navigationTitle(title)
             .toolbar {
+                if serverStore.app(named: "Plex") != nil && PlexAccount.isLoggedIn {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink {
+                            PlexWatchlistView()
+                        } label: {
+                            Label("Plex-Watchlist", systemImage: "bookmark")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         SeerrRequestsView()

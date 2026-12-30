@@ -33,6 +33,9 @@ extension OverviewServerSnapshot {
             mediaServer = OverviewEndpoint(kind: app.ct == "emby" ? .emby : .jellyfin,
                                            name: app.name, baseURL: ep.baseURL, apiKey: ep.apiKey)
         }
+        if let app = store.app(named: "Plex"), let token = PlexAccount.token, !token.isEmpty {
+            plex = OverviewEndpoint(kind: .plex, name: app.name, baseURL: app.baseURL, apiKey: token)
+        }
         if let app = store.app(named: "InfiniDysk") {
             let ep = store.endpoint(for: app)
             infiniDysk = OverviewEndpoint(kind: .infinidysk, name: app.name, baseURL: ep.baseURL, apiKey: ep.apiKey,

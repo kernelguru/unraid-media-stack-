@@ -33,6 +33,7 @@ struct ServerView: View {
         List {
             Group {
                 statusSections
+                extrasSection
                 adminSections
                 connectionSections
             }
@@ -142,6 +143,25 @@ struct ServerView: View {
         }
         MountSection(status: serverStore.status)
         servicesSection
+    }
+
+    /// Plex und Such-Statistik, sobald der Server sie anbietet
+    @ViewBuilder private var extrasSection: some View {
+        let plex = serverStore.app(named: "Plex") != nil
+        let prowlarr = serverStore.app(named: "Prowlarr") != nil
+        if plex || prowlarr {
+            Section {
+                if plex {
+                    NavigationLink { PlexView() } label: { Label("Plex", systemImage: "play.rectangle.on.rectangle") }
+                }
+                if prowlarr {
+                    NavigationLink { SearchStatsView() } label: {
+                        Label(serverStore.app(named: "Such-Wrapper") != nil ? "Such-Statistik" : "Indexer-Statistik",
+                              systemImage: "chart.bar.xaxis")
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private var adminSections: some View {

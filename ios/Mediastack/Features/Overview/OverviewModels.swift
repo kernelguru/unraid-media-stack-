@@ -7,7 +7,7 @@ import Foundation
 // MARK: - Eingaben aus dem Grundgerüst
 
 struct OverviewEndpoint: Sendable, Equatable {
-    enum Kind: String, Sendable { case jellyfin, emby, infinidysk }
+    enum Kind: String, Sendable { case jellyfin, emby, plex, infinidysk }
     var kind: Kind
     var name: String          // Anzeigename aus apps.json ("Jellyfin", "Emby", "InfiniDysk")
     var baseURL: URL          // z.B. http://192.168.1.10:8096/ oder https://jellyfin.example.lan/
@@ -31,6 +31,8 @@ struct OverviewServerSnapshot: Sendable, Equatable {
     var mountDetail: String?
     var mountPath: String?
     var mediaServer: OverviewEndpoint?
+    /// Plex als zweiter Mediaserver (nur mit Plex-Anmeldung in der App)
+    var plex: OverviewEndpoint?
     var infiniDysk: OverviewEndpoint?
 
     var onlineCount: Int { services.filter(\.up).count }
@@ -92,7 +94,25 @@ struct MediaSession: Sendable, Identifiable, Equatable {
     var progress: Double?          // 0...1
     var remaining: TimeInterval?
     var isPaused: Bool
-    var isTranscoding: Bool
+    var method: PlaybackMethod
+    /// z. B. "HEVC → H.264 · 720p · Hardware · 6,2 Mbit/s"
+    var detail: String? = nil
+    /// Mediaserver, wenn mehrere laufen ("Emby", "Plex")
+    var server: String? = nil
+
+    var isTranscoding: Bool { method == .transcode }
+}
+
+enum PlaybackMethod: String, Sendable, Equatable {
+    case directPlay, directStream, transcode
+
+    var label: String {
+        switch self {
+        case .directPlay: return "Direct Play"
+        case .directStream: return "Direct Stream"
+        case .transcode: return "Transcode"
+        }
+    }
 }
 
 // MARK: - InfiniDysk (SABnzbd-kompatible API auf Port 3000)

@@ -1022,6 +1022,28 @@ def status_page():
     return out
 
 
+def stats_json():
+    """Dieselben Zahlen wie die Statusseite, als JSON (für die iOS-App)."""
+    with st_lock:
+        s = dict(S["stats"]); kinds = json.loads(json.dumps(S["kinds"])); misses = list(S["misses"].values()); rec = list(S["recent"])
+        tiers = json.loads(json.dumps(S.get("tiers", {}))); apps = json.loads(json.dumps(S.get("apps", {})))
+    names = ix_names()
+    ids = sorted(set(tiers) | {str(i) for i in TIERS} | {str(i) for i in names},
+                 key=lambda x: (TIERS.get(int(x), 2), (names.get(int(x)) or "").lower(), int(x)))
+    misses.sort(key=lambda m: -m["t"])
+    return {"tiers_on": TIERS_ON, "stats": s,
+            "tiers": [{"id": int(x), "name": names.get(int(x)) or "Indexer %s" % x, "tier": TIERS.get(int(x), 2),
+                       "asked": tiers.get(x, {}).get("asked", 0), "found": tiers.get(x, {}).get("found", 0),
+                       "suppressed": tiers.get(x, {}).get("suppressed", 0), "rss_skipped": tiers.get(x, {}).get("rss_skipped", 0)}
+                      for x in ids],
+            "apps": [{"app": a, "searches": v.get("searches", 0), "renamed": v.get("renamed", 0),
+                      "umlaut_rescued": v.get("umlaut_rescued", 0), "researched": v.get("researched", 0)} for a, v in sorted(apps.items())],
+            "kinds": [{"group": g, "kind": k, "label": KIND_NAME.get(k, k), "tried": tr, "won": wi}
+                      for g, ks in sorted(kinds.items()) for k, (tr, wi) in sorted(ks.items(), key=lambda kv: -kv[1][1])],
+            "misses": [{"title": m["title"], "year": m.get("year"), "q": m.get("q", ""), "t": m["t"]} for m in misses[:80]],
+            "recent": rec[-60:]}
+
+
 def split_app(path):
     """/radarr/5/api?.. -> ('radarr', '/5/api?..'); ohne Präfix (alte Whisparr-Einträge) -> whisparr"""
     m = re.match(r"^/(radarr|sonarr|lidarr|whisparr)(/.*)?$", path)
@@ -1068,6 +1090,10 @@ class H(BaseHTTPRequestHandler):
             if not self.authed():
                 return self.reply(401, {"WWW-Authenticate": 'Basic realm="Such-Wrapper"', "Content-Type": "text/plain"}, b"Login erforderlich")
             return self.reply(200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, status_page().encode())
+        if p.path == "/api/stats":
+            if not self.authed():
+                return self.reply(401, {"WWW-Authenticate": 'Basic realm="Such-Wrapper"', "Content-Type": "text/plain"}, b"Login erforderlich")
+            return self.reply(200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, json.dumps(stats_json()).encode())
         app, rest = split_app(self.path)
         rp = urllib.parse.urlsplit(rest)
         qs = {k.lower(): v for k, v in urllib.parse.parse_qsl(rp.query, keep_blank_values=True)}

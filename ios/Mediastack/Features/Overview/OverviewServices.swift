@@ -89,15 +89,48 @@ struct MediaServerClient: Sendable {
             imageURL = u
         }
 
-        let method = s.PlayState?.PlayMethod ?? ""
+        let (method, detail) = playback(s)
         return MediaSession(
             id: s.Id ?? UUID().uuidString,
             user: s.UserName, client: s.Client, device: s.DeviceName,
             title: title, subtitle: subtitle, itemType: item.type, imageURL: imageURL,
             progress: progress, remaining: remaining,
             isPaused: s.PlayState?.IsPaused ?? false,
-            isTranscoding: method == "Transcode" || s.TranscodingInfo?.IsVideoDirect == false)
+            method: method, detail: detail, server: endpoint.name)
     }
+
+    /// PlayMethod und TranscodingInfo: Transcode nur, wenn das Video umgerechnet wird.
+    private func playback(_ s: RawSession) -> (PlaybackMethod, String?) {
+        let raw = s.PlayState?.PlayMethod ?? ""
+        let t = s.TranscodingInfo
+        var notes: [String] = []
+        let method: PlaybackMethod
+        if raw == "Transcode" && t?.IsVideoDirect != true {
+            method = .transcode
+            if let c = t?.VideoCodec { notes.append(c.uppercased()) }
+            if let h = t?.Height { notes.append("\(h)p") }
+            let hw = t?.VideoEncoderIsHardware == true || !((t?.HardwareAccelerationType ?? "none").lowercased() == "none")
+            notes.append(hw ? "Hardware" : "Software")
+        } else if raw == "Transcode" || raw == "DirectStream" {
+            method = .directStream
+            if t?.IsAudioDirect == false, let a = t?.AudioCodec { notes.append("Audio → " + a.uppercased()) }
+            else { notes.append("Container wird umgepackt") }
+        } else {
+            method = .directPlay
+        }
+        if let b = t?.Bitrate, b > 0 { notes.append(Fmt.bitrate(kbps: b / 1000)) }
+        let reasons = (t?.TranscodeReasons ?? []).compactMap { Self.reasonText[$0] }
+        if !reasons.isEmpty, method != .directPlay { notes.append(reasons.joined(separator: ", ")) }
+        return (method, notes.isEmpty ? nil : notes.joined(separator: " · "))
+    }
+
+    private static let reasonText: [String: String] = [
+        "ContainerNotSupported": "Container", "VideoCodecNotSupported": "Videocodec", "AudioCodecNotSupported": "Audiocodec",
+        "ContainerBitrateExceedsLimit": "Bitrate zu hoch", "VideoBitrateNotSupported": "Bitrate zu hoch",
+        "AudioChannelsNotSupported": "Audiokanäle", "SubtitleCodecNotSupported": "Untertitel", "VideoResolutionNotSupported": "Auflösung",
+        "VideoLevelNotSupported": "Video-Level", "VideoProfileNotSupported": "Video-Profil", "VideoRangeTypeNotSupported": "HDR",
+        "DirectPlayError": "Direct Play fehlgeschlagen",
+    ]
 
     // Feldnamen wie in der Jellyfin/Emby-API (PascalCase)
     private struct RawSession: Decodable {
@@ -132,6 +165,39 @@ struct MediaServerClient: Sendable {
     }
     private struct RawTranscoding: Decodable {
         var IsVideoDirect: Bool?
+        var IsAudioDirect: Bool?
+        var VideoCodec: String?
+        var AudioCodec: String?
+        var Bitrate: Int?
+        var Height: Int?
+        var TranscodeReasons: [String]?
+        var VideoEncoderIsHardware: Bool?        // Emby
+        var HardwareAccelerationType: String?    // Jellyfin
+    }
+}
+
+// MARK: - Plex: was gerade läuft
+
+struct PlexSessionsClient: Sendable {
+    var endpoint: OverviewEndpoint
+
+    func activeSessions() async throws -> [MediaSession] {
+        guard let token = endpoint.apiKey, !token.isEmpty else { throw OverviewServiceError.missingKey(endpoint.name) }
+        let client = PlexServerClient(baseURL: endpoint.baseURL, token: token)
+        return try await client.sessions().map { item in
+            let (method, detail) = item.playback
+            var remaining: TimeInterval?
+            if let d = item.duration { remaining = Double(d - (item.viewOffset ?? 0)) / 1000 }
+            return MediaSession(
+                id: "plex-" + item.id, user: item.User?.title,
+                client: item.Player?.product, device: item.Player?.title ?? item.Player?.device,
+                title: item.mainTitle, subtitle: item.subtitle,
+                itemType: item.isEpisode ? "Episode" : (item.isTrack ? "Audio" : "Movie"),
+                imageURL: client.imageURL(item.posterPath, width: 80, height: 120),
+                progress: item.progress, remaining: remaining,
+                isPaused: item.Player?.state == "paused",
+                method: method, detail: detail, server: endpoint.name)
+        }
     }
 }
 
