@@ -30,7 +30,7 @@
 #  "mediastack.conf" neben das Script legen (wird automatisch geladen).
 # =============================================================================
 set -Eeuo pipefail
-SCRIPT_VERSION="4.19.0"
+SCRIPT_VERSION="4.19.1"
 REPO_RAW="https://raw.githubusercontent.com/kernelguru/unraid-media-stack-/main"
 
 # ------------------------------- KONFIGURATION -------------------------------
@@ -6354,7 +6354,10 @@ run_ct "$MS_CT" $P_JELLYFIN "$ICON/$MS_CT.png" -- \
 
 # Plex zusätzlich (Host-Netz, Port 32400). Der Claim-Token wird nur gebraucht, bis Plex angemeldet ist.
 PLEX_PREFS="$APPDATA/plex/Library/Application Support/Plex Media Server/Preferences.xml"
-plex_token() { grep -o 'PlexOnlineToken="[^"]*"' "$PLEX_PREFS" 2>/dev/null | head -1 | cut -d'"' -f2; }
+plex_token() {  # leer, solange Plex nicht angemeldet ist – nie ein Fehlercode (pipefail)
+  local t; t=$(grep -o 'PlexOnlineToken="[^"]*"' "$PLEX_PREFS" 2>/dev/null | head -1 | cut -d'"' -f2) || t=""
+  printf '%s' "$t"
+}
 if [[ $PLEX_ENABLED == true ]]; then
   _plex_env=(-e VERSION=docker)
   [[ -z $(plex_token) && -n ${PLEX_CLAIM:-} ]] && _plex_env+=(-e "PLEX_CLAIM=$PLEX_CLAIM")
