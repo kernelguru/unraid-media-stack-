@@ -587,6 +587,78 @@ def search_key(app, qs):
     return app + "|" + "&".join("%s=%s" % (k, qs[k].strip().lower()) for k in sorted(qs) if k not in NOKEY)
 
 
+# Radarr/Sonarr schicken jedem Indexer die Suchart, die er kann (TMDB-, IMDb-, TVDB-ID oder Titel).
+# Damit die Stufen greifen, wird jede Anfrage auf den gesuchten Eintrag der App zurückgeführt.
+lib2_lock = threading.Lock()
+ARRLIB = {}                     # app -> {"t", "map": {(art, wert): id}}
+SXE_Q = re.compile(r"\bs(\d{1,2})(?:e(\d{1,3}))?\b", re.I)
+
+
+def norm_imdb(v):
+    v = str(v or "").strip().lower()
+    v = v[2:] if v.startswith("tt") else v
+    return v.lstrip("0") if v.isdigit() else ""
+
+
+def arr_library(app):
+    with lib2_lock:
+        hit = ARRLIB.get(app)
+        if hit and time.time() - hit["t"] < 600:
+            return hit["map"]
+    m = {}
+    try:
+        items = arr_api(app, "GET", "/movie" if app == "radarr" else "/series", timeout=60) or []
+        for it in items:
+            i = it.get("id")
+            for art, f in (("tmdb", "tmdbId"), ("tvdb", "tvdbId"), ("tvmaze", "tvMazeId")):
+                if it.get(f):
+                    m[(art, str(it[f]))] = i
+            if norm_imdb(it.get("imdbId")):
+                m[("imdb", norm_imdb(it.get("imdbId")))] = i
+            titles = [it.get("title"), it.get("originalTitle")] + [a.get("title") for a in it.get("alternateTitles") or []]
+            for t in titles:
+                if t:
+                    m.setdefault(("title", joined(strip_years(ntok(t)))), i)
+    except Exception as e:
+        log("Bibliothek", app, e)
+        with lib2_lock:
+            ARRLIB[app] = {"t": time.time() - 540, "map": (ARRLIB.get(app) or {}).get("map", {})}
+            return ARRLIB[app]["map"]
+    with lib2_lock:
+        ARRLIB[app] = {"t": time.time(), "map": m}
+    return m
+
+
+def canon(app, qs):
+    """-> (schlüssel, info) für den gesuchten Eintrag, oder (None, None)."""
+    q = qs.get("q", "").strip()
+    if app == "whisparr":
+        mi = identify(q) if q and ARR["whisparr"]["url"] and WHISPARR_KEY else None
+        return ("whisparr|m%s" % mi["id"], {"id": mi["id"]}) if mi and mi.get("id") is not None else (None, None)
+    if app not in ("radarr", "sonarr"):
+        return None, None
+    L = arr_library(app)
+    iid = None
+    for art, p in (("tmdb", "tmdbid"), ("tvdb", "tvdbid"), ("tvmaze", "tvmazeid")):
+        if qs.get(p, "").strip().isdigit():
+            iid = iid or L.get((art, qs[p].strip()))
+    if iid is None and norm_imdb(qs.get("imdbid")):
+        iid = L.get(("imdb", norm_imdb(qs.get("imdbid"))))
+    season, ep = qs.get("season", "").strip(), qs.get("ep", "").strip()
+    if iid is None and q:
+        m = SXE_Q.search(q)
+        if m:
+            season = season or str(int(m[1]))
+            ep = ep or (str(int(m[2])) if m[2] else "")
+        base = SXE_Q.sub(" ", q)
+        iid = L.get(("title", joined(strip_years(ntok(base)))))
+    if iid is None:
+        return None, None
+    season = str(int(season)) if season.isdigit() else ""
+    ep = str(int(ep)) if ep.isdigit() else ep.lower()
+    return "%s|i%s|s%s|e%s" % (app, iid, season, ep), {"id": iid, "season": season, "ep": ep}
+
+
 def is_rss(qs):
     return not qs.get("q", "").strip() and not any(qs.get(k, "").strip() for k in ID_KEYS)
 
@@ -650,7 +722,7 @@ def count_results(st, body):
     return len(ITEM.findall(body.decode("utf-8", errors="replace")))
 
 
-def gated(app, ixid, key, run):
+def gated(app, ixid, key, run, info=None):
     """Stufen-Logik für eine Suche. run() führt die Suche bei Prowlarr aus und liefert (st, hd, body)."""
     tier = tier_of(ixid)
     if tier == 0 or escalated(key):
@@ -683,7 +755,7 @@ def gated(app, ixid, key, run):
                     c["suppressed"] = True
                 tstat(ixid, "suppressed")
                 if first:
-                    schedule_grab_check(app, key)
+                    schedule_grab_check(app, key, info)
                 return empty()
         res = run()
         n = count_results(res[0], res[2])
@@ -714,63 +786,48 @@ def _history_grabbed_since(app, path, t0):
     return False
 
 
-def grab_check(app, key, t0):
+def grab_check(app, key, info, t0):
     """Hat die App nach einer Suche, bei der nur Stufe 1 gefragt wurde, etwas geholt? Sonst: an alle Stufen."""
-    qs = dict(kv.split("=", 1) for kv in key.split("|", 1)[1].split("&") if "=" in kv)
     try:
+        iid = int(info["id"])
         if app == "radarr":
-            ms = arr_api(app, "GET", "/movie?tmdbId=%s" % int(qs["tmdbid"])) if qs.get("tmdbid", "").isdigit() else None
-            if not ms and qs.get("imdbid"):
-                imdb = qs["imdbid"] if qs["imdbid"].startswith("tt") else "tt" + qs["imdbid"]
-                ms = [m for m in (arr_api(app, "GET", "/movie") or []) if str(m.get("imdbId", "")).lower() == imdb]
-            if not ms:
-                return
-            mid = ms[0]["id"]
-            if _history_grabbed_since(app, "/history/movie?movieId=%d&eventType=1" % mid, t0):
+            if _history_grabbed_since(app, "/history/movie?movieId=%d&eventType=1" % iid, t0):
                 return
             escalate(key, "nichts geholt")
-            arr_api(app, "POST", "/command", {"name": "MoviesSearch", "movieIds": [mid]})
+            arr_api(app, "POST", "/command", {"name": "MoviesSearch", "movieIds": [iid]})
             astat(app, "researched")
-            recent("Radarr: %s erneut gesucht, jetzt bei allen Stufen" % ms[0].get("title", mid))
+            recent("Radarr: Film %d erneut gesucht, jetzt bei allen Stufen" % iid)
         elif app == "sonarr":
-            if not qs.get("tvdbid", "").isdigit():
-                return
-            ss = arr_api(app, "GET", "/series?tvdbId=%s" % int(qs["tvdbid"])) or []
-            if not ss:
-                return
-            sid = ss[0]["id"]
-            if _history_grabbed_since(app, "/history/series?seriesId=%d&eventType=1" % sid, t0):
+            if _history_grabbed_since(app, "/history/series?seriesId=%d&eventType=1" % iid, t0):
                 return
             escalate(key, "nichts geholt")
-            season = int(qs["season"]) if qs.get("season", "").isdigit() else None
-            ep = int(qs["ep"]) if qs.get("ep", "").isdigit() else None
+            season = int(info["season"]) if str(info.get("season", "")).isdigit() else None
+            ep = int(info["ep"]) if str(info.get("ep", "")).isdigit() else None
             if season is not None and ep is not None:
-                eps = arr_api(app, "GET", "/episode?seriesId=%d&seasonNumber=%d" % (sid, season)) or []
+                eps = arr_api(app, "GET", "/episode?seriesId=%d&seasonNumber=%d" % (iid, season)) or []
                 ids = [e["id"] for e in eps if e.get("episodeNumber") == ep]
                 cmd = {"name": "EpisodeSearch", "episodeIds": ids} if ids else None
             elif season is not None:
-                cmd = {"name": "SeasonSearch", "seriesId": sid, "seasonNumber": season}
+                cmd = {"name": "SeasonSearch", "seriesId": iid, "seasonNumber": season}
             else:
-                cmd = {"name": "SeriesSearch", "seriesId": sid}
+                cmd = {"name": "SeriesSearch", "seriesId": iid}
             if cmd:
                 arr_api(app, "POST", "/command", cmd)
                 astat(app, "researched")
-                recent("Sonarr: %s erneut gesucht, jetzt bei allen Stufen" % ss[0].get("title", sid))
-        else:
-            return                               # Lidarr/Whisparr: Eskalation über wiederholte Suche
+                recent("Sonarr: Serie %d erneut gesucht, jetzt bei allen Stufen" % iid)
     except Exception as e:
         log("Grab-Prüfung", app, e)
 
 
-def schedule_grab_check(app, key):
-    if app not in ("radarr", "sonarr"):
+def schedule_grab_check(app, key, info=None):
+    if app not in ("radarr", "sonarr") or not info:
         return
     with co_lock:
         if time.time() - GRAB_CHECKED.get(key, 0) < 24 * 3600:
             return
         GRAB_CHECKED[key] = time.time()
     t0 = time.time()
-    threading.Timer(GRAB_WAIT, grab_check, args=(app, key, t0)).start()
+    threading.Timer(GRAB_WAIT, grab_check, args=(app, key, info, t0)).start()
 
 
 # ---- Deutsche Titel und Umlaute ------------------------------------------------------------------
@@ -1027,7 +1084,8 @@ class H(BaseHTTPRequestHandler):
                 if tier_of(ixid) > 1:
                     return self.reply(*rss_cached(ixid, rest, hdrs))   # Stufe 2/3: RSS selten, aus dem Speicher
                 return self.reply(*prowlarr(rest, hdrs))
-            key = search_key(app, qs)
+            key, info = canon(app, qs) if TIERS_ON else (None, None)
+            key = key or search_key(app, qs)
             if TIERS_ON:
                 note_seen(key)
             if app == "whisparr":
@@ -1038,7 +1096,7 @@ class H(BaseHTTPRequestHandler):
                     run = lambda: prowlarr(rest, hdrs)
             else:
                 run = lambda: arr_search(app, rest, hdrs, qs)
-            return self.reply(*gated(app, ixid, key, run))
+            return self.reply(*gated(app, ixid, key, run, info))
         except Exception as e:
             log("Fehler bei", rp.path, e)
             try:

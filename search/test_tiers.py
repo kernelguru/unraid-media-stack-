@@ -15,10 +15,10 @@ INDEX = {
         "tvdbid=300": ["Haus.des.Geldes.S01E01.German.DL.1080p.WEB.h264-GRP", "Money.Heist.S01E01.1080p.WEB-ENG",
                        "Haus.des.Geldes.Korea.S01E01.German.1080p-GRP"],
         "tvdbid=400": ["Die.Bruecke.Transit.in.den.Tod.S01E02.German.720p.HDTV-GRP"],
-        "rss": ["Neu.im.RSS.2026.German.1080p-GRP"]},
-    2: {"tvdbid=200": ["Frisco.King.S01E01.German.DL.1080p.WEB-GRP"], "tmdbid=100": ["Zweit.Indexer.Treffer.2011-GRP"],
+        "rss": ["Neu.im.RSS.2026.German.1080p-GRP"], "tmdbid=555": ["Dune.Part.Three.2026.German.DL.2160p-GRP"]},
+    2: {"imdbid=0555": ["Dune.Part.Three.2026.1080p-ZWEI"], "tvdbid=200": ["Frisco.King.S01E01.German.DL.1080p.WEB-GRP"], "tmdbid=100": ["Zweit.Indexer.Treffer.2011-GRP"],
         "q=die aerzte jazz ist anders": ["Die.Aerzte-Jazz.ist.anders-DE-2007-GRP"]},
-    3: {"tvdbid=200": ["Dritt.Indexer.S01E01-GRP"], "tmdbid=100": ["Dritt.Indexer.2011-GRP"]},
+    3: {"q=dune part three 2026": ["Dune.Part.Three.2026.720p-DREI"], "tvdbid=200": ["Dritt.Indexer.S01E01-GRP"], "tmdbid=100": ["Dritt.Indexer.2011-GRP"]},
 }
 CALLS = []
 
@@ -44,10 +44,12 @@ class Prowlarr(BaseHTTPRequestHandler):
                             {"id": 9, "name": "Noch ungenutzt"}]).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         ix = int(u.path.strip("/").split("/")[0])
-        CALLS.append((ix, q.get("t"), q.get("q") or q.get("tmdbid") or q.get("tvdbid") or "rss"))
+        CALLS.append((ix, q.get("t"), q.get("q") or q.get("tmdbid") or q.get("imdbid") or q.get("tvdbid") or "rss"))
         time.sleep(0.3)                                   # Indexer antworten nicht sofort
         if q.get("tmdbid"):
             k = "tmdbid=" + q["tmdbid"]
+        elif q.get("imdbid"):
+            k = "imdbid=" + q["imdbid"]
         elif q.get("tvdbid"):
             k = "tvdbid=" + q["tvdbid"]
         elif q.get("q"):
@@ -72,15 +74,19 @@ class Arr(BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path); q = dict(urllib.parse.parse_qsl(u.query)); p = u.path
         ARRLOG.append(("GET", p, q))
         if p == "/api/v3/movie":
-            return self._j([{"id": 7, "title": "The Intouchables", "originalTitle": "Intouchables", "year": 2011, "tmdbId": 100,
-                             "alternateTitles": [{"title": "Les Intouchables"}]}] if q.get("tmdbId") == "100" else [])
+            mv = [{"id": 7, "title": "The Intouchables", "originalTitle": "Intouchables", "year": 2011, "tmdbId": 100, "imdbId": "tt1675434",
+                   "alternateTitles": [{"title": "Les Intouchables"}]},
+                  {"id": 8, "title": "Dune Part Three", "year": 2026, "tmdbId": 555, "imdbId": "tt0555", "alternateTitles": []}]
+            return self._j([m for m in mv if "tmdbId" not in q or str(m["tmdbId"]) == q["tmdbId"]])
         if p == "/api/v3/history/movie":
             return self._j([{"eventType": "grabbed", "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}] if GRABBED["radarr"] else [])
         if p == "/api/v3/series":
             db = {"300": {"id": 3, "title": "Money Heist", "year": 2017, "tmdbId": 71446, "alternateTitles": [{"title": "La Casa de Papel"}]},
                   "400": {"id": 4, "title": "The Bridge (2011)", "year": 2011, "tmdbId": 33238, "alternateTitles": []},
                   "200": {"id": 2, "title": "Frisco King", "year": 2026, "tmdbId": 9, "alternateTitles": []}}
-            return self._j([db[q["tvdbId"]]] if q.get("tvdbId") in db else [])
+            for k, v in db.items():
+                v.setdefault("tvdbId", int(k))
+            return self._j([db[q["tvdbId"]]] if q.get("tvdbId") in db else ([] if "tvdbId" in q else list(db.values())))
         if p == "/api/v3/history/series":
             return self._j([])
         if p == "/api/v3/episode":
@@ -149,6 +155,15 @@ check("Radarr: deutscher Release auf Radarr-Titel umbenannt",
       "The Intouchables 2011 German DL 1080p BluRay x264-GRP" in res[1], res[1])
 check("Radarr: englischer Release unverändert", "The.Intouchables.2011.1080p.BluRay-ENG" in res[1], res[1])
 
+# 1b. Wie bei dir: jeder Indexer bekommt eine andere Suchart (TMDB / IMDb / Titel) für denselben Film
+n = len(CALLS); res = {}
+reqs = {1: {"t": "movie", "tmdbid": "555"}, 2: {"t": "movie", "imdbid": "0555"}, 3: {"t": "search", "q": "Dune Part Three 2026"}}
+def one(i): res[i] = get("/radarr/%d/api?%s" % (i, urllib.parse.urlencode(dict(reqs[i], apikey="PK"))))
+ts = [threading.Thread(target=one, args=(i,)) for i in reqs]; [t.start() for t in ts]; [t.join() for t in ts]
+asked = sorted(c[0] for c in CALLS[n:])
+check("Verschiedene Sucharten, derselbe Film: nur Stufe 1 gefragt", asked == [1], (asked, CALLS[n:]))
+check("… Stufe 2 (IMDb) und 3 (Titel) leer", res[2] == [] and res[3] == [], res)
+
 # 2. Stufe 1 leer -> Stufe 2 liefert -> 3 übersprungen
 res, asked = burst("sonarr", {"t": "tvsearch", "tvdbid": "200", "season": "1", "ep": "1"})
 check("Sonarr: Stufe 1 leer -> Stufe 2 gefragt, Stufe 3 nicht", asked == [1, 2], asked)
@@ -190,7 +205,7 @@ res, asked = burst("radarr", {"t": "movie", "tmdbid": "100", "cat": "2000"})
 check("Nach Eskalation: alle Stufen gefragt", asked == [1, 2, 3], asked)
 
 # 8. Wiederholte Suche (z. B. Interaktive Suche nochmal) -> alle Stufen
-key = search.search_key("sonarr", {"t": "tvsearch", "tvdbid": "300", "season": "1", "ep": "1"})
+key, _ = search.canon("sonarr", {"t": "tvsearch", "tvdbid": "300", "season": "1", "ep": "1"})
 search.SEEN[key] -= 120                      # erste Suche liegt 2 Minuten zurück
 res, asked = burst("sonarr", {"t": "tvsearch", "tvdbid": "300", "season": "1", "ep": "1"})
 check("Wiederholte Suche innerhalb 30 Min. -> alle Stufen", asked == [1, 2, 3], asked)
